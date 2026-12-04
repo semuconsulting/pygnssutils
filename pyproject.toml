@@ -38,13 +38,13 @@ classifiers = [
 
 dependencies = [
     "certifi>=2026.0.0",
-    "pynmeagps>=1.2.0",
+    "pynmeagps>=1.2.1",
     "pyqgc>=1.0.1",
     "pyrtcm>=1.2.1",
     "pysbf2>=1.0.7",
     "pyserial>=3.5",
     "pyspartn>=1.1.2",
-    "pyubx2>=1.4.1",
+    "pyubx2>=1.4.2",
     "pyubxutils>=1.0.6",
     "pyunigps>=1.0.1",
 ]

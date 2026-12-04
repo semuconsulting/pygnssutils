@@ -34,6 +34,8 @@ Created on 6 Oct 2025
 :license: BSD 3-Clause
 """
 
+# pylint: disable=too-many-lines
+
 from pygnssutils.rawnav import (
     PREAMBLE,
     SID,

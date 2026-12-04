@@ -12,7 +12,7 @@ Created on 6 Oct 2025
 :license: BSD 3-Clause
 """
 
-# pylint: disable=invalid-name, unused-argument, fixme
+# pylint: disable=invalid-name, unused-argument, fixme, too-many-lines
 
 from datetime import datetime, timezone
 from logging import getLogger

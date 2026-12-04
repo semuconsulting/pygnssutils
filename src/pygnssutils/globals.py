@@ -75,7 +75,7 @@ OUTPORT = 50010
 OUTPORT_NTRIP = 2101
 """Default NTRIP caster port"""
 OUTPUT_NONE = 0
-"""No output medium"""
+"""Message identity to stdout"""
 OUTPUT_FILE = 1
 """Binary file output"""
 OUTPUT_SERIAL = 2
@@ -88,6 +88,8 @@ OUTPUT_HANDLER = 4
 """Custom output handler"""
 OUTPUT_TEXT_FILE = 5
 """Text file output"""
+OUTPUT_PARSED = 7
+"""Message identity to stdout"""
 VERBOSITY_CRITICAL = -1
 """Verbosity critical"""
 VERBOSITY_LOW = 0

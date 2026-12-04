@@ -2,6 +2,13 @@
 
 ### RELEASE 1.3.2
 
+1. Fix gnssntripclient invalid server keyword issue #152.
+1. Add additional `clioutput` option to gnssntripclient output (`--clioutput 7`) to print full parsed message to stdout (terminal) **NB: this will be extremely verbose** - (`--clioutput 0` prints message identity only to stdout).
+1. Add `rawstream` property to GNSSReader to return raw (unbuffered) data stream.
+1. Update minimum versions of pymeagps and pyubx2 (add support for u-blox ZED-X20P HPG 2.12)
+
+### RELEASE 1.3.2
+
 1. Update minimum versions of pynmeagps, pyubx2 and pyspartn - includes fix to socketwrapper dechunk function.
 1. Remove Python 3.10 from build and test workflows - now end of life (but will continue to run under 3.10 until otherwise advised).
 
