@@ -313,6 +313,22 @@ class GNSSReader:
                 f"Invalid stream mode {self._msgmode} - must be 0, 1, 2 or 3"
             )
 
+        # instantiate required protocol readers once here for performance.
+        if NMEA_PROTOCOL & self._protfilter:
+            self._nmeareader = NMEAReader(None)
+        if UBX_PROTOCOL & self._protfilter:
+            self._ubxreader = UBXReader(None)
+        if RTCM3_PROTOCOL & self._protfilter:
+            self._rtcmreader = RTCMReader(None)
+        if SBF_PROTOCOL & self._protfilter:
+            self._sbfreader = SBFReader(None)
+        if UNI_PROTOCOL & self._protfilter:
+            self._unireader = UNIReader(None)
+        if QGC_PROTOCOL & self._protfilter:
+            self._qgcreader = QGCReader(None)
+        if SPARTN_PROTOCOL & self._protfilter:
+            self._spartnreader = SPARTNReader(None)
+
     def __iter__(self):
         """Iterator."""
 
@@ -487,7 +503,7 @@ class GNSSReader:
             not self._filtermsg or msgidi in self._msgfilter
         ):
             if self._parsing == PARSE_FULL:
-                parsed_data = UBXReader.parse(
+                parsed_data = self._ubxreader.parse(
                     raw_data,
                     validate=self._validate,
                     msgmode=self._msgmode,
@@ -524,7 +540,7 @@ class GNSSReader:
             not self._filtermsg or msgidi in self._msgfilter
         ):
             if self._parsing == PARSE_FULL:
-                parsed_data = SBFReader.parse(
+                parsed_data = self._sbfreader.parse(
                     raw_data,
                     validate=self._validate,
                     parsebitfield=self._parsebf,
@@ -555,7 +571,7 @@ class GNSSReader:
             not self._filtermsg or msgidi in self._msgfilter
         ):
             if self._parsing == PARSE_FULL:
-                parsed_data = UNIReader.parse(
+                parsed_data = self._unireader.parse(
                     raw_data,
                     validate=self._validate,
                     msgmode=self._msgmode,
@@ -590,7 +606,7 @@ class GNSSReader:
             not self._filtermsg or msgidi in self._msgfilter
         ):
             if self._parsing == PARSE_FULL:
-                parsed_data = QGCReader.parse(
+                parsed_data = self._qgcreader.parse(
                     raw_data,
                     validate=self._validate,
                     msgmode=self._msgmode,
@@ -623,7 +639,7 @@ class GNSSReader:
             not self._filtermsg or msgids in self._msgfilter
         ):
             if self._parsing == PARSE_FULL:
-                parsed_data = NMEAReader.parse(
+                parsed_data = self._nmeareader.parse(
                     raw_data,
                     validate=self._validate,
                     msgmode=self._msgmode,
@@ -655,7 +671,7 @@ class GNSSReader:
             not self._filtermsg or msgidi in self._msgfilter
         ):
             if self._parsing == PARSE_FULL:
-                parsed_data = RTCMReader.parse(
+                parsed_data = self._rtcmreader.parse(
                     raw_data,
                     validate=self._validate,
                     labelmsm=self._labelmsm,
@@ -730,7 +746,7 @@ class GNSSReader:
             if not valid_crc(core, crc, crcType):
                 raise SPARTNParseError(f"Invalid CRC {crc}")
 
-        parsed_data = SPARTNReader.parse(
+        parsed_data = self._spartnreader.parse(
             raw_data,
             validate=self._validate,
             decode=True,
