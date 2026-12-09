@@ -31,6 +31,7 @@ from pygnssutils.globals import (
     NTRIP2,
     OUTPUT_FILE,
     OUTPUT_NONE,
+    OUTPUT_PARSED,
     OUTPUT_SERIAL,
     OUTPUT_SOCKET,
     OUTPUT_SOCKET_TLS,
@@ -56,7 +57,19 @@ def runclient(**kwargs):
     Start NTRIP client with CLI parameters.
     """
 
-    with GNSSNTRIPClient(CLIAPP, **kwargs) as gnc:
+    ckwargs = {
+        key: kwargs.pop(key)
+        for key in (
+            "retries",
+            "retryinterval",
+            "timeout",
+            "tlscrtpath",
+            "verbosity",
+            "logtofile",
+        )
+        if key in kwargs
+    }
+    with GNSSNTRIPClient(CLIAPP, **ckwargs) as gnc:
         gnc.run(**kwargs)
         # run until stop event or user presses CTRL-C
         while not gnc.stopevent.is_set():
@@ -154,7 +167,6 @@ def main():
     ap.add_argument(
         "--ntripversion",
         required=False,
-        dest="version",
         help="NTRIP protocol version",
         choices=(NTRIP1, NTRIP2),
         default=NTRIP2,
@@ -221,11 +233,12 @@ def main():
         "--clioutput",
         required=False,
         help=(
-            f"CLI output type {OUTPUT_NONE} = none, "
+            f"CLI output type {OUTPUT_NONE} = stdout (terminal), message identity, "
             f"{OUTPUT_FILE} = binary file, "
             f"{OUTPUT_SERIAL} = serial port, "
             f"{OUTPUT_SOCKET} = TCP socket server, "
-            f"{OUTPUT_SOCKET_TLS} = TCP socket server with TLS"
+            f"{OUTPUT_SOCKET_TLS} = TCP socket server with TLS, "
+            f"{OUTPUT_PARSED} = stdout, parsed message, "
         ),
         type=int,
         choices=[
@@ -234,6 +247,7 @@ def main():
             OUTPUT_SERIAL,
             OUTPUT_SOCKET,
             OUTPUT_SOCKET_TLS,
+            OUTPUT_PARSED,
         ],
         default=OUTPUT_NONE,
     )
@@ -250,10 +264,11 @@ def main():
         ),
         default=None,
     )
-    kwargs = set_common_args("gnssntripclient", ap)
 
+    kwargs = set_common_args("gnssntripclient", ap)
+    kwargs["version"] = kwargs.pop("ntripversion")
     kwargs["ggamode"] = GGAFIXED  # only fixed reference mode is available via CLI
-    cliout = int(kwargs.pop("clioutput", OUTPUT_NONE))
+    cliout = int(kwargs.get("clioutput", OUTPUT_NONE))
     try:
         if cliout == OUTPUT_FILE:
             filename = kwargs["output"]

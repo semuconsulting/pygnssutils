@@ -12,7 +12,7 @@ Created on 6 Oct 2025
 :license: BSD 3-Clause
 """
 
-# pylint: disable=invalid-name, too-many-arguments, too-many-positional-arguments
+# pylint: disable=invalid-name, too-many-arguments, too-many-positional-arguments, too-many-lines
 
 from datetime import datetime, timedelta, timezone
 from getpass import getuser

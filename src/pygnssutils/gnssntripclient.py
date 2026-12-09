@@ -27,6 +27,8 @@ Created on 03 Jun 2022
 :license: BSD 3-Clause
 """
 
+# pylint: disable=too-many-lines
+
 from base64 import b64encode
 from datetime import datetime, timedelta, timezone
 from io import BufferedWriter, TextIOWrapper
@@ -72,6 +74,8 @@ from pygnssutils.globals import (
     NTRIP2,
     NTRIP_EVENT,
     OUTPORT_NTRIP,
+    OUTPUT_NONE,
+    OUTPUT_PARSED,
     PYGNSSUTILS_CRT,
     PYGNSSUTILS_CRTPATH,
     SPARTN_DEFAULTKEY,
@@ -151,6 +155,7 @@ class GNSSNTRIPClient:
         self._response_status = {}
         self._response_body = None
         self._output = None
+        self._clioutput = OUTPUT_NONE
 
     def __enter__(self):
         """
@@ -193,6 +198,7 @@ class GNSSNTRIPClient:
         scopeid: int = 0,  # IPv6, redundant
         output: Any | NoneType = None,
         stopevent: Event = Event(),
+        clioutput: int = OUTPUT_NONE,
     ) -> bool:
         """
         Open NTRIP client connection.
@@ -225,6 +231,7 @@ class GNSSNTRIPClient:
         :param str | datetime spartnbasedate: SPARTN decryption basedate (now(utc))
         :param Any output: writeable output medium (serial, file, socket, queue) (None)
         :param Event stopevent: stopevent to terminate `run()` (internal `Event()`)
+        :param int clioutput: CLI output format (0)
         :returns: boolean flag 0 = stream terminated, 1 = streaming data
         :rtype: bool
         """
@@ -259,6 +266,7 @@ class GNSSNTRIPClient:
                 "flowinfo": flowinfo,  # redundant
                 "scopeid": scopeid,  # redundant
             }
+            self._clioutput = int(clioutput)
             self._output = output
             if self._settings["server"] == "":
                 raise ParameterError(f"Invalid server URL {self._settings['server']}")
@@ -278,6 +286,7 @@ class GNSSNTRIPClient:
             args=(
                 self._settings,
                 self._stopevent,
+                self._clioutput,
                 self._output,
             ),
             daemon=True,
@@ -299,6 +308,7 @@ class GNSSNTRIPClient:
         self,
         settings: dict,
         stopevent: Event,
+        clioutput: int,
         output: Any,
     ):
         """
@@ -309,6 +319,7 @@ class GNSSNTRIPClient:
 
         :param dict settings: settings as dictionary
         :param Event stopevent: stop event
+        :param int clioutput: CLI output format
         :param Any output: output stream for raw data
         """
 
@@ -321,7 +332,7 @@ class GNSSNTRIPClient:
 
             try:
                 sock = self._open_connection(settings)
-                if not self._do_request(sock, settings, stopevent, output):
+                if not self._do_request(sock, settings, stopevent, clioutput, output):
                     # bad response or sourcetable, so quit
                     self.stop()
                     break
@@ -417,6 +428,7 @@ class GNSSNTRIPClient:
         sock: socket,
         settings: dict,
         stopevent: Event,
+        clioutput: int,
         output: Any,
     ) -> int:
         """
@@ -424,6 +436,7 @@ class GNSSNTRIPClient:
 
         :param dict settings: settings as dictionary
         :param Event stopevent: stop event
+        :param int clioutput: CLI output format
         :param Any output: output stream for raw data
         :returns rc: return code (0 - stop, 1 - ok)
         :rtype: int
@@ -456,6 +469,7 @@ class GNSSNTRIPClient:
                         sock,
                         settings,
                         stopevent,
+                        clioutput,
                         output,
                     )
                 else:  # sourcetable
@@ -472,7 +486,12 @@ class GNSSNTRIPClient:
             stable = self._parse_sourcetable(self.response_body)
             self._settings["sourcetable"] = stable
             mp, dist = self._get_closest_mountpoint()
-            self._do_output(output, stable, (mp, dist))
+            self._do_output(
+                clioutput,
+                output,
+                self._serialize_sourcetable(stable),
+                f"Sourcetable:\n{stable}\nNearest mountpoint: {mp} - {dist} km",
+            )
             self._app_update_status(False, ("Sourcetable retrieved", INFOCOL))
             return 0
 
@@ -574,6 +593,7 @@ class GNSSNTRIPClient:
         sock: socket,
         settings: dict,
         stopevent: Event,
+        clioutput: int,
         output: Any,
     ):
         """
@@ -582,6 +602,7 @@ class GNSSNTRIPClient:
         :param socket sock: raw socket
         :param dict settings: settings as dictionary
         :param Event stopevent: stop event
+        :param int clioutput: CLI output format
         :param Any output: output medium
         :raises: TimeoutError if inactivity timeout exceeded
         """
@@ -616,9 +637,9 @@ class GNSSNTRIPClient:
                         f"Inactivity timeout error after {self._timeout} seconds"
                     )
             else:
-                self._do_output(output, raw_data, parsed_data)
+                self._do_output(clioutput, output, raw_data, parsed_data)
                 last_activity = datetime.now()
-            self._send_gga(sock, settings["ggainterval"], output)
+            self._send_gga(sock, settings["ggainterval"], clioutput, output)
 
     def _parse_sourcetable(self, response: str) -> list:
         """
@@ -695,12 +716,13 @@ class GNSSNTRIPClient:
         except ValueError:
             return None, None
 
-    def _send_gga(self, sock: socket, ggainterval: int, output: Any):
+    def _send_gga(self, sock: socket, ggainterval: int, clioutput: int, output: Any):
         """
         Send NMEA GGA sentence to NTRIP server at prescribed interval.
 
         :param socket sock: open socket
         :param int ggainterval: GGA send interval in seconds (-1 = don't send)
+        :param int clioutput: CLI output format
         :param Any output: writeable output medium e.g. serial port
         """
 
@@ -709,7 +731,7 @@ class GNSSNTRIPClient:
                 raw_data, parsed_data = self._format_gga()
                 if raw_data is not None and parsed_data is not None:
                     sock.sendall(raw_data)
-                    self._do_output(output, raw_data, parsed_data)
+                    self._do_output(clioutput, output, raw_data, parsed_data)
                 self._last_gga = datetime.now()
 
     def _get_closest_mountpoint(self) -> tuple[str | NoneType, float | NoneType]:
@@ -738,12 +760,15 @@ class GNSSNTRIPClient:
             return None, None
         return closest_mp, dist
 
-    def _do_output(self, output: Any, raw: bytes | NoneType, parsed: Any | NoneType):
+    def _do_output(
+        self, clioutput: int, output: Any, raw: bytes | NoneType, parsed: Any | NoneType
+    ):
         """
         Send sourcetable/closest mountpoint or RTCM3/SPARTN data to designated output medium.
 
         If output is Queue, will send both raw and parsed data.
 
+        :param int clioutput: CLI output format
         :param Any output: writeable output medium for raw data
         :param bytes | NoneType raw: raw data
         :param Any | NoneType parsed: parsed message
@@ -752,7 +777,14 @@ class GNSSNTRIPClient:
         if hasattr(parsed, "identity"):
             self.logger.debug(f"Message received: {type(parsed)} {parsed.identity}")
 
-        if output is not None:
+        if output is None:
+            if clioutput == OUTPUT_NONE:
+                if hasattr(parsed, "identity"):
+                    print(parsed.identity)
+            elif clioutput == OUTPUT_PARSED:
+                print(parsed)
+
+        else:
             # serialize sourcetable if outputting to stream
             if isinstance(raw, list) and not isinstance(output, Queue):
                 raw = self._serialize_sourcetable(raw)

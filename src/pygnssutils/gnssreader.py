@@ -807,3 +807,16 @@ class GNSSReader:
         """
 
         return self._stream
+
+    @property
+    def rawstream(self) -> Any:
+        """
+        Getter for raw (unbuffered) stream.
+
+        :return: raw data stream
+        :rtype: Any
+        """
+
+        if hasattr(self._stream, "raw"):
+            return self._stream.raw
+        return self._stream
