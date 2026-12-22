@@ -375,14 +375,20 @@ def main():
     # pylint: disable=raise-missing-from
 
     ap = ArgumentParser(
-        description="One of either -P port, -S socket or -F filename must be specified",
+        description=(
+            "A free open source GNSS data streaming utility "
+            "with filtering and formatting options."
+        ),
         epilog=EPILOG,
         formatter_class=ArgumentDefaultsHelpFormatter,
     )
     ap.add_argument("-V", "--version", action="version", version="%(prog)s " + VERSION)
-    ap.add_argument("-P", "--port", required=False, help="Serial port")
-    ap.add_argument("-F", "--filename", required=False, help="Input file path/name")
-    ap.add_argument(
+    sourcegroup = ap.add_mutually_exclusive_group(required=True)
+    sourcegroup.add_argument("-P", "--port", required=False, help="Serial port")
+    sourcegroup.add_argument(
+        "-F", "--filename", required=False, help="Input file path/name"
+    )
+    sourcegroup.add_argument(
         "-S",
         "--socket",
         required=False,

@@ -27,13 +27,16 @@ pygnssutils is an original series of Python GNSS utility classes and CLI tools b
 Originally developed in support of the [PyGPSClient](https://github.com/semuconsulting/PyGPSClient) GUI GNSS application, the utilities provided by pygnssutils can also be used in their own right:
 
 1. `GNSSReader` class. This is essentially an amalgamation of the `*Reader` classes in all the subsidiary parsers listed above, allowing the user to seamlessly stream any of NMEA, UBX, SBF, UNI, QGC, RTCM3 and SPARTN message protocols concurrently from a single stream.
-1. `GNSSStreamer` class and its associated [`gnssstreamer`](#gnssstreamer) (*formerly `gnssdump`*) CLI utility. This is essentially a configurable bidirectional input/output wrapper around the `GNSSReader` class with flexible message formatting, filtering and output handling options for NMEA, UBX, SBF, UNI, QGC, RTCM3 and SPARTN protocols.
-1. `GNSSSocketServer` class and its associated [`gnssserver`](#gnssserver) CLI utility. This implements a TCP Socket Server for GNSS data streams which is also capable of being run as a simple NTRIP Server/Caster.
-1. `GNSSNTRIPClient` class and its associated [`gnssntripclient`](#gnssntripclient) CLI utility. This implements
+2. `GNSSStreamer` class and its associated [`gnssstreamer`](#gnssstreamer) (*formerly `gnssdump`*) CLI utility. This is essentially a configurable bidirectional input/output wrapper around the `GNSSReader` class with flexible message formatting, filtering and output handling options for NMEA, UBX, SBF, UNI, QGC, RTCM3 and SPARTN protocols.
+3. `GNSSSocketServer` class and its associated [`gnssserver`](#gnssserver) CLI utility. This implements a TCP Socket Server for GNSS data streams which is also capable of being run as a simple NTRIP Server/Caster.
+4. `GNSSNTRIPClient` class and its associated [`gnssntripclient`](#gnssntripclient) CLI utility. This implements
 a simple NTRIP Client which receives RTCM3 or SPARTN correction data from an NTRIP Server and (optionally) sends this to a
 designated output stream.
-1. `SocketServer` class based on the native Python `ThreadingTCPServer`. Capable of operating in two modes - Socket Server or NTRIP Caster. Provides two alternate client request handler classes - `ClientHandler` (HTTP) or `ClientHandlerTLS` (HTTPS).
-1. `RinexConverter` class and its associated [`pyrinexconv`](#rinexconvert) CLI utility. This implements a binary GNSS data log file to RINEX text file conversion facility. **NB: RINEX conversion is currently an experimental feature (*contributions and feedback welcome*)**
+5. `SocketServer` class based on the native Python `ThreadingTCPServer`. Capable of operating in two modes - Socket Server or NTRIP Caster. Provides two alternate client request handler classes - `ClientHandler` (HTTP) or `ClientHandlerTLS` (HTTPS).
+
+**The following are currently experimental features (*contributions and feedback welcome*):**
+
+6. `RinexConverter` class and its associated [`pyrinexconv`](#rinexconvert) CLI utility. This implements a binary GNSS data log file to RINEX text file conversion facility.
 
 The pygnssutils homepage is located at [https://github.com/semuconsulting/pygnssutils](https://github.com/semuconsulting/pygnssutils).
 
@@ -459,13 +462,18 @@ class pygnssutils.rinex_conv.RinexConvertor(app, rinex_version, rinex_type, gnss
 
 A command line utility and Python class `RinexConverter` to convert binary GNSS data logs to RINEX text file format.
 
-**NB: RINEX conversion is an experimental work in progress (*contributions and feedback welcome*). The current release implements the following functionality:**
+**NB: RINEX conversion is currently in Beta (*contributions and feedback welcome*). The current release implements the following functionality:**
 
 1. RINEX versions 3.05 and 4.02.
-1. Convert binary UBX RXM-RAW or RXM-RAWX (raw observation) data from u-blox receivers (e.g. ZED-F9P) to RINEX Observation file format.
-1. Convert binary RXM-SFRBX (navigation subframe) data from u-blox receivers to RINEX Navigation file format.
-1. Convert RTCM3 Ephemerides messages (1019, 1020, 1041-1046) from any source (including NTRIP caster or RTK base station receiver) to RINEX Navigation file format.
-1. Convert NMEA MWD (wind speed and direction) and XDR (temperature and pressure) sensor data to RINEX Meteorology file format.
+1. RINEX Observation conversion data sources;
+   - RTCM3 MSM messages (1074-1137).
+   - UBX RXM-RAW or RXM-RAWX data from u-blox receivers (e.g. ZED-F9P).
+1. RINEX Navigation (ephemerides) conversion data sources;
+   - RTCM3 Ephemerides messages (1019, 1020, 1041-1046).
+   - UBX RXM-SFRBX (navigation subframe) data from u-blox receivers.
+1. RINEX Meteorological conversion data sources;
+   - NMEA MWD (wind speed and direction).
+   - NMEA XDR (temperature and pressure).
 
 A Graphical User Interface for this utility has been added to [PyGPSClient](https://github.com/semuconsulting/PyGPSClient).
 
@@ -480,7 +488,7 @@ gnssstreamer --port /dev/ttyACM0 --baudrate 38400 --format 2 --clioutput 1 --msg
 This log file can then be converted to RINEX format e.g.
 
 ```shell
-pyrinexconv -I /home/semuadmin/Downloads/pygpsdata_rawdata.log --minobs 10 --comments "test run by semuadmin,filtered to 1C observations only"  --marker "LOCAL,1,GEODETIC"  --antenna "1,Beitan BT-184" --receiver "1,ublox ZED_F9P,HPG 1.51", --observer "semuadmin" --verbosity 2 --obsfilter 1C
+pyrinexconv -I /home/semuadmin/Downloads/pygpsdata_rawdata.log --comments "test run by semuadmin,filtered to 1C observations only"  --marker "LOCAL,1,GEODETIC"  --antenna "1,Beitian BT-184" --receiver "1,ublox ZED_X20P,HPG 2.12", --observer "semuadmin" --obsfilter 1C --numformat D --linewrap 0 --verbosity 2
 ```
 ```
 Processing input file: /home/semuadmin/Downloads/pygpsdata_rawdata.log

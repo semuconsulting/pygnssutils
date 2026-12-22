@@ -65,12 +65,6 @@ def _setup_datastream(**kwargs):
     timeout = int(kwargs.pop("timeout", 3))
     encoding = kwargs.pop("encoding", ENCODE_NONE)
 
-    if port is None and sock is None:
-        raise ParameterError(
-            "Either stream, port, socket or filename keyword argument "
-            "must be provided.\nType gnsssteamer -h for help.",
-        )
-
     if port is not None:  # serial
         if port.upper() == UBXSIMULATOR:
             with UBXSimulator() as stream:
@@ -97,12 +91,19 @@ def main():
     """
 
     ap = ArgumentParser(
+        description=(
+            "A free open source Python GNSS socket server utility which "
+            "can also serve as an NTRIP caster."
+        ),
         epilog=EPILOG,
         formatter_class=ArgumentDefaultsHelpFormatter,
     )
     ap.add_argument("-V", "--version", action="version", version="%(prog)s " + VERSION)
-    ap.add_argument("-I", "--inport", required=False, help="Input serial port")
-    ap.add_argument("-S", "--socket", required=False, help="Input socket host:port")
+    sourcegroup = ap.add_mutually_exclusive_group(required=True)
+    sourcegroup.add_argument("-I", "--inport", required=False, help="Input serial port")
+    sourcegroup.add_argument(
+        "-S", "--socket", required=False, help="Input socket host:port"
+    )
     ap.add_argument(
         "-O",
         "--outport",

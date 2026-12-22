@@ -225,7 +225,7 @@
                     "pip",
                     "install",
                     "--force-reinstall",
-                    "${workspaceFolder}/dist/pygnssutils-1.2.9-py3-none-any.whl",
+                    "${workspaceFolder}/dist/pygnssutils-1.3.4-py3-none-any.whl",
                 ]
             },
             "problemMatcher": [],

@@ -7,6 +7,9 @@ Converts NAV message data to RINEX Navigation text format.
 
 Created on 6 Oct 2025
 
+Let the record state that this was coded from scratch by semuadmin
+without using LLMs to port an existing library (e.g. RTKLIB).
+
 :author: semuadmin (Steve Smith)
 :copyright: semuadmin © 2025
 :license: BSD 3-Clause
@@ -40,7 +43,6 @@ from pygnssutils.rinex_globals import (
     BDS,
     BOD,
     CNAV,
-    CNV2,
     D1,
     D2,
     EOP,
@@ -63,11 +65,13 @@ from pygnssutils.rinex_globals import (
     QZS,
     RINEX4,
     RINEXGNSSR,
+    RTCM3,
     SBA,
     SBASPRN,
     START,
     STO,
     TARGET,
+    UBLOX,
     UTCID,
 )
 from pygnssutils.rinex_helpers import (  # format_timefirstlast,
@@ -81,12 +85,14 @@ from pygnssutils.rinex_helpers import (  # format_timefirstlast,
     format_nav_typesvmssg,
     format_sto,
     format_time_corr,
+    gal_sisa2m,
     get_epoch,
     get_epoch_glo,
+    get_epoch_rtcm,
     get_fithours,
     get_svcode,
     glotk2sec,
-    gpsura2m,
+    gps_ura2m,
 )
 
 CLKBIAS = "clkbias"
@@ -117,6 +123,7 @@ class RinexConverterNavigation:
         minobs: int,
         verbosity: Literal[-1, 0, 1, 2, 3] = VERBOSITY_MEDIUM,
         logtofile: str = "",
+        numformat: str = "E",
         **kwargs,
     ):  # pylint: disable=too-many-arguments, too-many-positional-arguments
         """
@@ -138,6 +145,7 @@ class RinexConverterNavigation:
         :param Literal[-1,0,1,2,3] verbosity: log message verbosity -1 = critical, 0 = error,
             1 = warning, 2 = info, 3 = debug (1)
         :param str logtofile: fully qualified path to logfile ("" = no logfile)
+        :param str numformat: number format 'e' scientific, 'D' fortran
         :param dict kwargs: user-defined keyword arguments to pass to conversion functions
         """
 
@@ -165,6 +173,7 @@ class RinexConverterNavigation:
         self._navstart = {}  # holder for first subframe markers
         self._useextepoch = False
         self._station_set = False
+        self._numformat = numformat
 
     def process_input_data(
         self,
@@ -180,13 +189,16 @@ class RinexConverterNavigation:
         """
 
         res = 0
-        if isinstance(parsed, UBXMessage):
-            self._datasource = "u-blox"
+        if isinstance(parsed, UBXMessage) and self._datasource.lower() == UBLOX:
+            self._datasource = UBLOX
             if parsed.identity == "RXM-SFRBX":
                 self._collate_rxmsfrbx(parsed)
                 res += 1
-        elif isinstance(parsed, RTCMMessage) and self._datasource in ("N", "RTCM3"):
-            self._datasource = "RTCM3"
+        elif isinstance(parsed, RTCMMessage) and self._datasource.lower() in (
+            "N",
+            RTCM3,
+        ):
+            self._datasource = RTCM3
             if parsed.identity in ("1005", "1006"):  # station ID
                 self._format_rtcm1005(parsed)
                 res += 1
@@ -215,16 +227,16 @@ class RinexConverterNavigation:
             ):  # QZSS Ephemerides
                 self._format_rtcm1044(parsed)
                 res += 1
-            elif parsed.identity == "1045" and (
+            elif parsed.identity in ("1045", "1046") and (
                 self._gnssfilter == ("",) or GAL in self._gnssfilter
-            ):  # Galileo F/NAV Ephemerides
+            ):  # Galileo F/NAV, INAV Ephemerides
                 self._format_rtcm1045(parsed)
                 res += 1
-            elif parsed.identity == "1046" and (
-                self._gnssfilter == ("",) or GAL in self._gnssfilter
-            ):  # Galileo I/NAV Ephemerides
-                self._format_rtcm1046(parsed)
-                res += 1
+            # elif parsed.identity == "1046" and (
+            #     self._gnssfilter == ("",) or GAL in self._gnssfilter
+            # ):  # Galileo I/NAV Ephemerides
+            #     self._format_rtcm1046(parsed)
+            #     res += 1
         elif isinstance(parsed, NMEAMessage):
             if parsed.identity[2:] == "RMC":
                 self._get_rmc_epoch(parsed)
@@ -356,6 +368,7 @@ class RinexConverterNavigation:
         :param dict[tuple[str,int], dict[str, Any]] | str navdata: observation data dictionary
         """
 
+        fmt = self._numformat
         if isinstance(navdata, str):
             navdata = {}
 
@@ -373,13 +386,13 @@ class RinexConverterNavigation:
             clkrate = data[CLKRATE]
             nav = (
                 f"{rectyp}"
-                f"{svcode} {epoch}{DRNX(clkbias,19,12)}"
-                f"{DRNX(clkdrift,19,12)}{DRNX(clkrate,19,12)}\n"
+                f"{svcode} {epoch}{DRNX(clkbias,19,12,fmt)}"
+                f"{DRNX(clkdrift,19,12,fmt)}{DRNX(clkrate,19,12,fmt)}\n"
             )
             for parm1, parm2, parm3, parm4 in data[BOD]:
                 nav += (
-                    f"    {DRNX(parm1,19,12)}{DRNX(parm2,19,12)}"
-                    f"{DRNX(parm3,19,12)}{DRNX(parm4,19,12)}\n"
+                    f"    {DRNX(parm1,19,12,fmt)}{DRNX(parm2,19,12,fmt)}"
+                    f"{DRNX(parm3,19,12,fmt)}{DRNX(parm4,19,12,fmt)}\n"
                 )
             self.__app.output(nav, NAV)
             if self._rinex_version >= RINEX4:
@@ -416,12 +429,13 @@ class RinexConverterNavigation:
         :param RTCMMessage data: parsed 1005/6 NTRIP station ID message
         """
 
+        fmt = self._numformat
         if not self._station_set:
             sid = data.DF003
             x, y, z = data.DF025, data.DF026, data.DF027
             self.__app.user_comments += (f"station id: {sid}",)
             self.__app.user_comments += (
-                f"station xyz: {DRNX(x,10,8)} {DRNX(y,10,8)} {DRNX(z,10,8)}",
+                f"station xyz: {DRNX(x,10,8,fmt)} {DRNX(y,10,8,fmt)} {DRNX(z,10,8,fmt)}",
             )
             self._station_set = True
 
@@ -434,8 +448,9 @@ class RinexConverterNavigation:
         :param RTCMMessage data: parsed 1019 GPS Ephemerides message
         """
 
-        svcode = get_svcode(GPS, data.DF009, leadzero=False)
+        svcode = get_svcode(GPS, data.DF009, leadzero=True)
         epoch, _ = get_epoch(wno=data.DF076, tow=data.DF081, gnss=GPS)
+
         self.__app.set_current_epoch(epoch, NAV)
         tom = data.DF093
         if epoch == EPOCHMIN:
@@ -481,12 +496,12 @@ class RinexConverterNavigation:
         nvb[4][2] = data.DF076  # - GPS Week # (to go with TOE)
         nvb[4][3] = data.DF103  # - L2 P data flag
         # BROADCAST ORBIT - 6
-        nvb[5][0] = gpsura2m(data.DF077)  # - SV accuracy (meters)
+        nvb[5][0] = gps_ura2m(data.DF077)  # - SV accuracy (meters)
         nvb[5][1] = data.DF102  # - SV health
         nvb[5][2] = data.DF101  # - TGD (seconds)
         nvb[5][3] = data.DF085  # - IODC, clock
         # BROADCAST ORBIT - 7
-        nvb[6][0] = tom * 4  # HOW tow (17 LSB) shifted to 19 bits
+        nvb[6][0] = tom << 2  # HOW tow (17 LSB) shifted to 19 bits
         nvb[6][1] = get_fithours(data.DF085, data.DF137, GPS)  # FIT hours
         nvb[6][2] = ""  # - Spare
         nvb[6][3] = ""  # - Spare
@@ -500,7 +515,7 @@ class RinexConverterNavigation:
         :param RTCMMessage data: parsed 1020 GLONASS Ephemerides message
         """
 
-        svcode = get_svcode(GLO, data.DF038, leadzero=False)
+        svcode = get_svcode(GLO, data.DF038, leadzero=True)
 
         # TODO which GLONASS fields represent wno and toc?
         # epoch = get_epoch(wno=data.DF???, tow=data.DF???, gnss=GLO)
@@ -540,24 +555,25 @@ class RinexConverterNavigation:
         nvb[2][2] = data.DF119  # - Z acceleration (km/sec2)
         nvb[2][3] = data.DF126  # - Age of oper. information (days) (E)
         # BROADCAST ORBIT - 4
-        nvb[3][0] = ""  # TODO data.status  # - Status Flags (FLOAT → INTEGER)
+        nvb[3][0] = 0  # TODO data.status  # - Status Flags (FLOAT → INTEGER)
         nvb[3][1] = data.DF125  # - L1/L2 group delay difference .(in seconds)
         nvb[3][2] = data.DF105  # - URAI ; GLO-M/K only – raw accuracy index
         nvb[3][3] = data.DF104  # - Health Flags (FLOAT → INTEGER)
 
     def _format_rtcm1045(self, data: RTCMMessage):
         """
-        Format Galileo 1045 F/NAV broadcast orbit blocks.
+        Format Galileo 1045 F/NAV, 1046 I/NAV broadcast orbit blocks.
 
         https://github.com/semuconsulting/pyrtcm/blob/3c763bd0016698864ccccbb9988403d2b3a5ba7f/src/pyrtcm/rtcmtypes_get.py#L868
 
-        :param RTCMMessage data: parsed 1045 Galileo Ephemerides message
+        :param RTCMMessage data: parsed 1045/6 Galileo Ephemerides message
         """
 
-        svcode = get_svcode(GAL, data.DF252, leadzero=False)
+        inav = data.identity == "1046"
+        svcode = get_svcode(GAL, data.DF252, leadzero=True)
         epoch, _ = get_epoch(wno=data.DF289, tow=data.DF304, gnss=GAL)
         self.__app.set_current_epoch(epoch, NAV)
-        tom = data.DF304
+        # tom = data.DF304
         if epoch == EPOCHMIN:
             return
         iodc = data.DF290
@@ -565,7 +581,7 @@ class RinexConverterNavigation:
         nvd = self._navdata[(svcode, iodc)]
         nvd[EPOCH] = epoch
         nvd[SVCODE] = svcode
-        nvd[RECTYPE] = EPHNAVTYPES[GAL, "E5a"]
+        nvd[RECTYPE] = EPHNAVTYPES[GAL, "E5b" if inav else "E5a"]
         nvd[CLKBIAS] = data.DF296  # clock bias
         nvd[CLKDRIFT] = data.DF295  # clock drift
         nvd[CLKRATE] = data.DF294  # clock drift rate
@@ -595,82 +611,21 @@ class RinexConverterNavigation:
         nvb[3][3] = data.DF311 * pi  # - OMEGA DOT (radians/sec)
         # BROADCAST ORBIT - 5
         nvb[4][0] = data.DF292 * pi  # - IDOT (radians/sec)
-        nvb[4][1] = ""  # data.sources  # - TODO Data sources (FLOAT → INTEGER)
+        ds = 0b1000000101 if inav else 0b0100000010
+        nvb[4][1] = ds  # - Data sources E1/E5a/E5b
         nvb[4][2] = data.DF289  # - GAL Week # (to go with TOE)
         nvb[4][3] = ""  # - Spare
         # BROADCAST ORBIT - 6
-        nvb[5][0] = data.DF291  # - SISA Signal in space accuracy (meters)
-        # TODO data.DF314 & data.DF315  # - SV HS/DVS
-        nvb[5][1] = ""
+        nvb[5][0] = gal_sisa2m(data.DF286 if inav else data.DF291)  # - SISA (meters)
+        if inav:
+            svh = data.DF288 + (data.DF287 << 1) + (data.DF317 << 6) + (data.DF316 << 7)
+        else:
+            svh = (data.DF315 << 3) + (data.DF314 << 4)
+        nvb[5][1] = svh  # SV health
         nvb[5][2] = data.DF312  # - BGD E5a/E1 (seconds)
-        nvb[5][3] = 0  # - BGD E5b/E1 (seconds)
+        nvb[5][3] = data.DF313 if inav else 0  # - BGD E5b/E1 (seconds)
         # BROADCAST ORBIT - 7
-        nvb[6][0] = tom
-        nvb[6][1] = ""  # - Spare
-        nvb[6][2] = ""  # - Spare
-        nvb[6][3] = ""  # - Spare
-
-    def _format_rtcm1046(self, data: RTCMMessage):
-        """
-        Format Galileo 1046 I/NAV broadcast orbit blocks.
-
-        https://github.com/semuconsulting/pyrtcm/blob/3c763bd0016698864ccccbb9988403d2b3a5ba7f/src/pyrtcm/rtcmtypes_get.py#L899
-
-        :param RTCMMessage data: parsed 1046 Galileo Ephemerides message
-        """
-
-        svcode = get_svcode(GAL, data.DF252, leadzero=False)
-        epoch, _ = get_epoch(wno=data.DF289, tow=data.DF304, gnss=GAL)
-        self.__app.set_current_epoch(epoch, NAV)
-        tom = data.DF304
-        if epoch == EPOCHMIN:
-            return
-        iodc = data.DF290
-        self._navdata[(svcode, iodc)] = {}
-        nvd = self._navdata[(svcode, iodc)]
-        nvd[EPOCH] = epoch
-        nvd[SVCODE] = svcode
-        nvd[RECTYPE] = EPHNAVTYPES[GAL, "E5b"]
-        nvd[CLKBIAS] = data.DF296  # clock bias
-        nvd[CLKDRIFT] = data.DF295  # clock drift
-        nvd[CLKRATE] = data.DF294  # clock drift rate
-        nvd[BOD] = []
-        nvb = nvd[BOD]
-        for _ in range(7):  # broadcast orbit data blocks * 7
-            nvb.append(["", "", "", ""])  # 4X,4D19.12
-        # BROADCAST ORBIT - 1
-        nvb[0][0] = data.DF290  # - IODnav Issue of Data of the nav batch
-        nvb[0][1] = data.DF297  # - Crs (meters)
-        nvb[0][2] = data.DF298 * pi  # - Delta n (radians/sec)
-        nvb[0][3] = data.DF299 * pi  # - M0 (radians)
-        # BROADCAST ORBIT - 2
-        nvb[1][0] = data.DF300  # - Cuc (radians)
-        nvb[1][1] = data.DF301  # - e Eccentricity
-        nvb[1][2] = data.DF302  # - Cus (radians)
-        nvb[1][3] = data.DF303  # - sqrt(a) (sqrt(m))
-        # BROADCAST ORBIT - 3
-        nvb[2][0] = data.DF304  # - Toe Time of Ephemeris (sec of GAL week)
-        nvb[2][1] = data.DF305  # - Cic (radians)
-        nvb[2][2] = data.DF306 * pi  # - OMEGA0 (radians)
-        nvb[2][3] = data.DF307  # - Cis (radians)
-        # BROADCAST ORBIT - 4
-        nvb[3][0] = data.DF308 * pi  # - i0 (radians)
-        nvb[3][1] = data.DF309  # - Crc (meters)
-        nvb[3][2] = data.DF310 * pi  # - omega (radians)
-        nvb[3][3] = data.DF311 * pi  # - OMEGA DOT (radians/sec)
-        # BROADCAST ORBIT - 5
-        nvb[4][0] = data.DF292 * pi  # - IDOT (radians/sec)
-        nvb[4][1] = ""  # data.sources  # - TODO Data sources (FLOAT → INTEGER)
-        nvb[4][2] = data.DF289  # - GAL Week # (to go with TOE)
-        nvb[4][3] = ""  # - Spare
-        # BROADCAST ORBIT - 6
-        nvb[5][0] = data.DF286  # - SISA Signal in space accuracy (meters)
-        # TODO data.DF316 & data.DF317 & data.287 & data.DF288  # - SV HS/DVS
-        nvb[5][1] = ""
-        nvb[5][2] = data.DF312  # - BGD E5a/E1 (seconds)
-        nvb[5][3] = data.DF313  # - BGD E5b/E1 (seconds)
-        # BROADCAST ORBIT - 7
-        nvb[6][0] = tom
+        nvb[6][0] = self.__app.tom  # sec of GAL week, N/A from RTCM3 alone
         nvb[6][1] = ""  # - Spare
         nvb[6][2] = ""  # - Spare
         nvb[6][3] = ""  # - Spare
@@ -684,7 +639,7 @@ class RinexConverterNavigation:
         :param RTCMMessage data: parsed 1042 Beidou Ephemerides message
         """
 
-        svcode = get_svcode(BDS, data.DF488, leadzero=False)
+        svcode = get_svcode(BDS, data.DF488, leadzero=True)
         epoch, _ = get_epoch(wno=data.DF489, tow=data.DF493, gnss=BDS)
         self.__app.set_current_epoch(epoch, NAV)
         tom = data.DF505
@@ -735,7 +690,7 @@ class RinexConverterNavigation:
         nvb[5][2] = data.DF513  # - TGD1 B1/B3 (seconds)
         nvb[5][3] = data.DF514  # - TGD2 B2/B3 (seconds)
         # BROADCAST ORBIT - 7
-        nvb[6][0] = tom
+        nvb[6][0] = self.__app.tom  # sec of BDS week
         nvb[6][1] = data.DF497  # - AODC Age of Data Clock
         nvb[6][2] = ""  # - Spare
         nvb[6][3] = ""  # - Spare
@@ -749,7 +704,7 @@ class RinexConverterNavigation:
         :param RTCMMessage data: parsed 1044 QZSS Ephemerides message
         """
 
-        svcode = get_svcode(QZS, data.DF429 - 192, leadzero=False)  # adjust SV ID range
+        svcode = get_svcode(QZS, data.DF429 - 192, leadzero=True)  # adjust SV ID range
         epoch, _ = get_epoch(wno=data.DF452, tow=data.DF442, gnss=QZS)
         self.__app.set_current_epoch(epoch, NAV)
         tom = data.DF442
@@ -800,7 +755,7 @@ class RinexConverterNavigation:
         nvb[5][2] = data.DF455  # - TGD (seconds)
         nvb[5][3] = data.DF456  # - IODC Issue of Data, Clock
         # BROADCAST ORBIT - 7
-        nvb[6][0] = tom
+        nvb[6][0] = self.__app.tom  # sec of QZSS week
         nvb[6][1] = data.DF457  # - Fit interval flag (0 / 1)
         nvb[6][2] = ""  # - Spare
         nvb[6][3] = ""  # - Spare
@@ -814,7 +769,7 @@ class RinexConverterNavigation:
         :param RTCMMessage data: parsed 1041 NavIC Ephemerides message
         """
 
-        svcode = get_svcode(IRN, data.DF516, leadzero=False)
+        svcode = get_svcode(IRN, data.DF516, leadzero=True)
         epoch, _ = get_epoch(wno=data.DF517, tow=data.DF522, gnss=IRN)
         self.__app.set_current_epoch(epoch, NAV)
         tom = data.DF537
@@ -861,11 +816,11 @@ class RinexConverterNavigation:
         nvb[4][3] = ""  # - Spare
         # BROADCAST ORBIT - 6
         nvb[5][0] = data.DF521  # - User Range Accuracy (metres)
-        nvb[5][1] = ""  # TODO data.DF527 & data.DF528 # - SV health (FLOAT → INTEGER)
+        nvb[5][1] = 0  # TODO data.DF527 & data.DF528 # - SV health (FLOAT → INTEGER)
         nvb[5][2] = data.DF523  # - TGD (seconds)
         nvb[5][3] = ""  # - Spare
         # BROADCAST ORBIT - 7
-        nvb[6][0] = tom
+        nvb[6][0] = self.__app.tom  # sec of NAVIC week
         nvb[6][1] = ""  # - Spare
         nvb[6][2] = ""  # - Spare
         nvb[6][3] = ""  # - Spare
@@ -964,7 +919,7 @@ class RinexConverterNavigation:
         nvb[4][2] = wn_cont  # - continuous week number, NOT mod 1024
         nvb[4][3] = data.l2pdata  # - L2 P data
         # BROADCAST ORBIT - 6
-        nvb[5][0] = gpsura2m(data.ura)  # SV accuracy in meters
+        nvb[5][0] = gps_ura2m(data.ura)  # SV accuracy in meters
         nvb[5][1] = data.svhealth  # - SV health (FLOAT → INTEGER)
         nvb[5][2] = data.tgd  # - TGD (seconds)
         nvb[5][3] = data.iodc  # Issue of Data, Clock
@@ -1099,6 +1054,7 @@ class RinexConverterNavigation:
                         deltaut1=data.deltautgps,
                         ddeltaut1dt=data.deltautgpsdot,
                         d2deltaut1dt2=0,
+                        numformat=self._numformat,
                     )
                 except AttributeError:
                     pass  # EOP data not available, ignore
@@ -1161,7 +1117,7 @@ class RinexConverterNavigation:
         nvb[4][2] = wn_cont  # data.wn  # - GAL week
         nvb[4][3] = ""
         # BROADCAST ORBIT - 6
-        nvb[5][0] = data.sisa  # sisa
+        nvb[5][0] = gal_sisa2m(data.sisa)  # sisa
         nvb[5][1] = (
             getattr(data, "e1bdvs", 0)
             + (getattr(data, "e1bhs", 0) << 1)
@@ -1250,7 +1206,7 @@ class RinexConverterNavigation:
         nvb[4][2] = wn_cont  # data.wn  # - BDS week
         nvb[4][3] = 0
         # BROADCAST ORBIT - 6
-        nvb[5][0] = gpsura2m(data.urai)  # sv accuracy
+        nvb[5][0] = gps_ura2m(data.urai)  # sv accuracy
         nvb[5][1] = data.sath1  # sv health
         nvb[5][2] = data.tgd1  #
         nvb[5][3] = data.tgd2  #
@@ -1396,7 +1352,7 @@ class RinexConverterNavigation:
         nvb[1][0] = data.ypos / 1000  # - Satellite position Y (km)
         nvb[1][1] = data.ydot / 1000  # - velocity Y dot (km/sec)
         nvb[1][2] = data.ydot2 / 1000  # - Y acceleration (km/sec2)
-        nvb[1][3] = 32767 if ura == 15 else gpsura2m(ura)  # SV accuracy in meters
+        nvb[1][3] = 32767 if ura == 15 else gps_ura2m(ura)  # SV accuracy in meters
         # BROADCAST ORBIT - 3
         nvb[2][0] = data.zpos / 1000  # - Satellite position Z (km)
         nvb[2][1] = data.zdot / 1000  # - velocity Z dot (km/sec)
@@ -1467,7 +1423,7 @@ class RinexConverterNavigation:
         nvb[4][2] = wn_cont  # - continuous week number, NOT mod 1024
         nvb[4][3] = data.l2pdata  # - L2 P data
         # BROADCAST ORBIT - 6
-        nvb[5][0] = gpsura2m(data.ura)  # SV accuracy in meters
+        nvb[5][0] = gps_ura2m(data.ura)  # SV accuracy in meters
         nvb[5][1] = data.svhealth  # - SV health (FLOAT → INTEGER)
         nvb[5][2] = data.tgd  # - TGD (seconds)
         nvb[5][3] = data.iodc  # Issue of Data, Clock
@@ -1602,6 +1558,7 @@ class RinexConverterNavigation:
                         deltaut1=data.deltaut1,
                         ddeltaut1dt=data.deltaut1dot,
                         d2deltaut1dt2=0,
+                        numformat=self._numformat,
                     )
                 except AttributeError:
                     pass
@@ -1668,7 +1625,7 @@ class RinexConverterNavigation:
         nvb[4][2] = wn_cont  # - continuous week number, NOT mod 1024
         nvb[4][3] = ""  # blank
         # BROADCAST ORBIT - 6
-        nvb[5][0] = gpsura2m(data.ura)  # SV accuracy in meters
+        nvb[5][0] = gps_ura2m(data.ura)  # SV accuracy in meters
         nvb[5][1] = data.l5flag << 1 & data.sflag  # - SV health (FLOAT → INTEGER)
         nvb[5][2] = data.tgd  # - TGD (seconds)
         nvb[5][3] = data.iodc  # Issue of Data, Clock
@@ -1713,6 +1670,7 @@ class RinexConverterNavigation:
                         deltaut1=data.deltaut1,
                         ddeltaut1dt=data.deltaut1dot,
                         d2deltaut1dt2=0,
+                        numformat=self._numformat,
                     )
                 except AttributeError:
                     pass
@@ -1750,6 +1708,7 @@ class RinexConverterNavigation:
             weekno=wncont,
             a0=a0,
             a1=a1,
+            numformat=self._numformat,
         )
 
     def _format_timecorr_4(
@@ -1793,6 +1752,7 @@ class RinexConverterNavigation:
             a0=a0,
             a1=a1,
             a2=a2,
+            numformat=self._numformat,
         )
 
     def _format_ionocorr_3(self, data: RawNav):
@@ -1817,6 +1777,7 @@ class RinexConverterNavigation:
                 parm2=data.alpha1,
                 parm3=data.alpha2,
                 parm4=data.alpha3,
+                numformat=self._numformat,
             )
             self._ionocorr[f"{ionocode}SB"] = format_iono_corr(
                 corrtype=f"{ionocode}SB",
@@ -1827,6 +1788,7 @@ class RinexConverterNavigation:
                 parm2=data.beta1,
                 parm3=data.beta2,
                 parm4=data.beta3,
+                numformat=self._numformat,
             )
         elif data.gnss == GAL:
             self._ionocorr["GAL"] = format_iono_corr(
@@ -1837,6 +1799,7 @@ class RinexConverterNavigation:
                 parm2=data.ai1,
                 parm3=data.ai2,
                 parm4="",
+                numformat=self._numformat,
             )
 
     def _format_ionocorr_4(
@@ -1871,6 +1834,7 @@ class RinexConverterNavigation:
                 | (data.idf3 << 2)
                 | (data.idf4 << 1)
                 | data.idf5,
+                numformat=self._numformat,
             )
         return format_ion(
             svcode=data.svcode,
@@ -1886,6 +1850,7 @@ class RinexConverterNavigation:
             b1=data.beta1,
             b2=data.beta2,
             b3=data.beta3,
+            numformat=self._numformat,
         )
 
     def _get_external_epoch(self, rt: str) -> datetime:

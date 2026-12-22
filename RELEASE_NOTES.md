@@ -2,6 +2,10 @@
 
 ### RELEASE 1.3.4
 
+1. Fix various bugs in pyrinex conversion routines.
+1. Add additional format options to pyrinexconv; 
+   - exponent format: 'e' = scientific (3.25084969665e-09), 'D' = Fortran (.325084969665D-08)
+   - linewrap: 0 = don't wrap, 1 = wrap at column 80
 1. Performance enhancements in GNSSReader.
 
 ### RELEASE 1.3.3

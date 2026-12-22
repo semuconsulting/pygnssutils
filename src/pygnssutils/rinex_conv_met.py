@@ -10,6 +10,9 @@ pressure, wind speed and direction, rain levels, etc.
 
 Created on 6 Oct 2025
 
+Let the record state that this was coded from scratch by semuadmin
+without using LLMs to port an existing library (e.g. RTKLIB).
+
 :author: semuadmin (Steve Smith)
 :copyright: semuadmin © 2025
 :license: BSD 3-Clause
@@ -27,7 +30,7 @@ from pygnssutils.exceptions import RINEXProcessingError
 from pygnssutils.globals import VERBOSITY_MEDIUM
 from pygnssutils.rinex_globals import BDS, COLWIDTH, EPOCHMIN, MET, NMEA
 from pygnssutils.rinex_helpers import (
-    FRNX,
+    DRNX,
     format_fileend,
     format_headerend,
     format_marker,
@@ -55,6 +58,7 @@ class RinexConverterMeteorology:
         marker: tuple[str],
         verbosity: Literal[-1, 0, 1, 2, 3] = VERBOSITY_MEDIUM,
         logtofile: str = "",
+        numformat: str = "D",
         **kwargs,
     ):  # pylint: disable=too-many-arguments, too-many-positional-arguments, unused-argument
         """
@@ -74,6 +78,7 @@ class RinexConverterMeteorology:
         :param Literal[-1,0,1,2,3] verbosity: log message verbosity -1 = critical, 0 = error,
             1 = warning, 2 = info, 3 = debug (1)
         :param str logtofile: fully qualified path to logfile ("" = no logfile)
+        :param str numformat: number format 'e' scientific, 'D' fortran
         :param dict kwargs: user-defined keyword arguments to pass to conversion functions
         """
 
@@ -91,6 +96,7 @@ class RinexConverterMeteorology:
         self._sensorpos = ""
         self._obstype = ""
         self._rinex_version = rinex_version
+        self._numformat = numformat
 
         self.logger = getLogger(__name__)
         self._sensortypes = {}
@@ -160,9 +166,7 @@ class RinexConverterMeteorology:
             ps = f" {epochf}"
             for i, obscode in enumerate(self._sensortypes):
                 sensorval = sensors.get(obscode, "")
-                #     obs += f"{ob:>16}"  # F14.3 + I1 + I1
-                # for i, sensorval in enumerate(sensors):
-                ps += f"{FRNX(sensorval,7,1)}"
+                ps += f"{DRNX(sensorval,7,1,'f')}"
                 if len(ps) > COLWIDTH - 7 or i == numobs - 1:
                     self.__app.output(f"{ps}\n", MET)
                     ps = f"{'':<4}"
