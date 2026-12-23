@@ -8,6 +8,9 @@ meteorological data.
 
 Created on 6 Oct 2025
 
+Let the record state that this was coded from scratch by semuadmin
+without using LLMs to port an existing library (e.g. RTKLIB).
+
 :author: semuadmin (Steve Smith)
 :copyright: semuadmin © 2025
 :license: BSD 3-Clause
@@ -20,8 +23,7 @@ from io import BufferedReader
 from logging import getLogger
 from pathlib import Path
 from threading import Event
-from types import FunctionType, MethodType, NoneType
-from typing import Any, Literal
+from typing import Any, Callable, Literal, Optional
 
 from pygnssutils.exceptions import RINEXProcessingError
 from pygnssutils.gnssreader import GNSSReader
@@ -43,6 +45,7 @@ from pygnssutils.rinex_globals import (
     RINEXDATASOURCE,
     RINEXVER_DEFAULT,
     UBLOX,
+    UNKNOWN,
 )
 from pygnssutils.rinex_helpers import (
     format_comments,
@@ -101,6 +104,8 @@ class RinexConverter:
         svfilter: tuple[str] = ("",),
         verbosity: Literal[-1, 0, 1, 2, 3] = VERBOSITY_MEDIUM,
         logtofile: str = "",
+        numformat: str = "e",  # e scientific, D fortran
+        linewrap: int = 1,
         **kwargs,
     ):
         """
@@ -118,9 +123,7 @@ class RinexConverter:
         :param bool timecorr: Include time (clock) corrections
         :param bool ionocorr: Include ionospheric corrections
         :param bool eopcorr: Include earth orientation corrections
-        :param datetime | str starttime: Approximate start time of RTCM3 (e.g. NTRIP) data \
-            in format "YYYYMMDDHHMMSS±ZZZZ e.g. "20260508090123+0100" \
-            (defaults to current UTC datetime)
+        :param datetime | str starttime: approx start time of RTCM observation data (± 3.5 days)
         :param int minobs: Minimum observations per observation type (0)
         :param tuple[str] marker: marker details (name, number, type)
         :param tuple[str] antenna: antenna details (number, type)
@@ -134,6 +137,7 @@ class RinexConverter:
         :param Literal[-1,0,1,2,3] verbosity: log message verbosity -1 = critical, 0 = error, \
             1 = warning, 2 = info, 3 = debug (1)
         :param str logtofile: fully qualified path to logfile ("" = no logfile)
+        :param str numformat: number format 'e' scientific, 'D' fortran
         :param dict kwargs: user-defined keyword arguments to pass to conversion functions
         """
 
@@ -162,12 +166,7 @@ class RinexConverter:
         self._obssource = obssource
         self._navsource = navsource
         self._metsource = metsource
-        if isinstance(starttime, datetime):
-            self.starttime = starttime
-        elif starttime == "":
-            self.starttime = datetime.now(timezone.utc)
-        else:
-            self.starttime = datetime.strptime(starttime, "%Y%m%d%H%M%S%z")
+        self._starttime = starttime
         self._minobs = minobs
         self._marker = marker
         self._antenna = antenna
@@ -175,6 +174,9 @@ class RinexConverter:
         self._receiver = receiver
         self._observer = observer
         self.user_comments = comments
+        self._numformat = numformat.upper()
+        self._linewrap = linewrap
+        self._tom = UNKNOWN  # cached transmission time of message
 
         # filter unneeded message protocols/types to speed conversion
         self._protfilter, self._msgfilter = set_filters(
@@ -223,6 +225,9 @@ class RinexConverter:
                 antennahed=self._antennahed,
                 receiver=self._receiver,
                 observer=self._observer,
+                numformat=self._numformat,
+                linewrap=self._linewrap,
+                starttime=self._starttime,
                 **kwargs,
             )
             self._outputs[rt][PROC] = 0
@@ -230,8 +235,8 @@ class RinexConverter:
     def process_input(
         self,
         infile: Path | str,
-        stopevent: Event | NoneType = None,
-        progcallback: FunctionType | MethodType | NoneType = None,
+        stopevent: Optional[Event] = None,
+        progcallback: Optional[Callable] = None,
         **kwargs,
     ) -> int:
         """
@@ -239,7 +244,7 @@ class RinexConverter:
 
         :param Path | str infile: input binary file path
         :param Event | NoneType stopevent: stop event for remote cancellation (None)
-        :param FunctionType | MethodType | NoneType progcallback: progress update \
+        :param Optional[Callable] progcallback: progress update \
             callback function or method (None)
         :return: return code (0 = success, >0 = error)
         :rtype: int
@@ -281,8 +286,8 @@ class RinexConverter:
         rinextypes: tuple[str],
         instream: BufferedReader,
         outputpath: Path,
-        stopevent: Event | NoneType = None,
-        progcallback: FunctionType | MethodType | NoneType = None,
+        stopevent: Optional[Event] = None,
+        progcallback: Optional[Callable] = None,
         **kwargs,
     ) -> int:
         """
@@ -292,7 +297,7 @@ class RinexConverter:
         :param BufferedReader instream: input binary file stream
         :param TextIOWrapper outstream: output text file stream
         :param Event | NoneType stopevent: stop event for remote cancellation (None)
-        :param FunctionType | MethodType | NoneType progcallback: progress update callback \
+        :param Optional[Callable] progcallback: progress update callback \
             function or method (None)
         :return: return code (0 = success, >0 = error)
         :rtype: int
@@ -309,6 +314,7 @@ class RinexConverter:
                 parsing=True,
                 protfilter=self._protfilter,
                 msgfilter=self._msgfilter,
+                labelmsm=1,  # RINEX signal format e.g. '1C'
             )
             for raw, parsed in gnr:
                 if stopevent is not None:
@@ -316,7 +322,7 @@ class RinexConverter:
                         raise KeyboardInterrupt("Terminated by user")
                 if raw is not None:
                     i += 1
-                    progress = int(round(100 * i / self._msgcount, 0))
+                    progress = int(round(97 * i / self._msgcount, 0))
                     self._do_progress_update(progcallback, progress)
                     if parsed is not None:
                         self._recs[parsed.identity] = (
@@ -348,6 +354,7 @@ class RinexConverter:
 
             # process accumulated data
             self.process_output_data(rinextypes)
+            self._do_progress_update(progcallback, 100)
             res = RINEX_OK
 
         except (
@@ -422,11 +429,11 @@ class RinexConverter:
             )
         return hdr
 
-    def output(self, data: str | Any | NoneType, rinextype: Literal["O", "N", "M"]):
+    def output(self, data: Optional[str | Any], rinextype: Literal["O", "N", "M"]):
         """
         Write formatted data to designated RINEX output file.
 
-        :param str | Any | NoneType data: RINEX formatted string
+        :param Optional[str | Any] data: RINEX formatted string
         :param Literal["O", "N", "M"] rinextype: rinex output type
         """
 
@@ -436,18 +443,16 @@ class RinexConverter:
         self._outputs[rinextype][STREAM].write(str(data))
         self._outputs[rinextype][STREAM].flush()
 
-    def _do_progress_update(
-        self, progcallback: FunctionType | MethodType | NoneType, progress: int
-    ):
+    def _do_progress_update(self, progcallback: Optional[Callable], progress: int):
         """
         Invoke callback function or method to report % complete.
 
-        :param FunctionType | MethodType | NoneType progcallback: callback
+        :param Optional[Callable] progcallback: callback
         :param int progress: % complete
         """
 
         try:
-            if isinstance(progcallback, (FunctionType, MethodType)):
+            if isinstance(progcallback, (Callable)):
                 if progress > self._prev_progress:
                     progcallback(progress)
                     self._prev_progress = progress
@@ -471,6 +476,7 @@ class RinexConverter:
         Sets observation frequency (interval) and first and last observation epochs.
 
         :param datetime epoch: current epoch
+        :param str rt: rinex type
         """
 
         if epoch == self._epochdata[rt][CUR]:
@@ -525,3 +531,25 @@ class RinexConverter:
         for rt, values in self._outputs.items():
             outputs[rt] = (values[FILENAME], values[PROC])
         return outputs
+
+    @property
+    def tom(self) -> Optional[int]:
+        """
+        Getter for cached Transmission Time of Message.
+        """
+
+        return self._tom
+
+    @tom.setter
+    def tom(self, tom: int):
+        """
+        Setter for cached Transmission Time of Message
+        (seconds of week).
+
+        :param int tom: time of transmission (seconds of week)
+        :raises: ValueError
+        """
+
+        if not 0 <= tom <= 60480:
+            ValueError(f"tom must be between 0 and 60480; got {tom}")
+        self._tom = tom

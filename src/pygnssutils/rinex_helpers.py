@@ -7,6 +7,9 @@ Mainly header string formatting.
 
 Created on 6 Oct 2025
 
+Let the record state that this was coded from scratch by semuadmin
+without using LLMs to port an existing library (e.g. RTKLIB).
+
 :author: semuadmin (Steve Smith)
 :copyright: semuadmin © 2025
 :license: BSD 3-Clause
@@ -16,21 +19,40 @@ Created on 6 Oct 2025
 
 from datetime import datetime, timedelta, timezone
 from getpass import getuser
+from logging import getLogger
+from math import floor, inf
 from pathlib import Path
 from types import NoneType
 from typing import Literal
 
-from pynmeagps import EPOCH0_BEIDOU, EPOCH0_GPS, leapsecond, utc2wnotow, wnotow2utc
+from pynmeagps import (
+    EPOCH0_BEIDOU,
+    EPOCH0_GPS,
+    leapsecond,
+    utc2wnotow,
+    wnotow2utc,
+)
 
 from pygnssutils.gnssreader import NMEA_PROTOCOL, RTCM3_PROTOCOL, UBX_PROTOCOL
 from pygnssutils.rinex_globals import (
+    _RTCM_ARP,
+    _RTCM_NAV,
+    _RTCM_OBS,
+    _UBX_NAV,
+    _UBX_OBS,
     BDS,
+    BDT_LAG,
     DATAWIDTH,
     EPOCHMAX,
     EPOCHMIN,
+    GAL,
     GLO,
+    GLO_UTC,
     GPS,
+    GPS_T0,
+    IRN,
     KLOB,
+    LEAP_DATES,
     MET,
     MIX,
     NAV,
@@ -48,14 +70,17 @@ from pygnssutils.rinex_globals import (
     TIME_UNDEFINED,
     UBLOX,
     UBXRINEXOBSCODE,
+    WEEK,
 )
 
-TIMEUNITS = ((1, "S"), (60, "M"), (60, "H"), (24, "D"), (365, "Y"))
+_TIMEUNITS = ((1, "S"), (60, "M"), (60, "H"), (24, "D"), (365, "Y"))
+
+logger = getLogger(__name__)
 
 
-def FRNX(num: float | int | str, length: int, dp: int) -> str:
+def FRNX(num: float | int | str, length: int, digits: int) -> str:
     """
-    Format float to RINEX FORTAN-style string.
+    Format float to RINEX float string.
 
     :param float | int | str num: number
     :param int length: length
@@ -65,24 +90,113 @@ def FRNX(num: float | int | str, length: int, dp: int) -> str:
     """
 
     if isinstance(num, (float, int)):
-        num = f"{num:.{dp}f}"
+        num = f"{num:.{digits}f}"
     return f"{num:>{length}}"
 
 
-def DRNX(num: float | int | str, length: int, sig: int) -> str:
+def DRNX(
+    x: float | int | str, length: int = 19, digits: int = 12, form: str = "E"
+) -> str:
     """
-    Format float to RINEX SCIENTIFIC-style string.
+    Format float to RINEX string.
 
-    :param float | int | str num: number
-    :param int length: length
-    :param int sig: significant digits
+    :param float | int | str x: number or string
+    :param int length: length of output string
+    :param int digits: significant digits
+    :param str form: 'D' fortran, 'E' scientific, 'F' float
     :return: formatted string
     :rtype: str
+    :raises: ValueError
     """
 
-    if isinstance(num, (float, int)):
-        num = f"{num:.{sig}e}"
-    return f"{num:>{length}}"
+    form = form.upper()
+    if form not in ("E", "D", "F"):
+        raise ValueError(f"Form must be 'E', 'D' or 'F'; got {form}")
+
+    if isinstance(x, str):
+        v = x
+    else:
+        shift = 0 if form == "E" else 1
+        mantissa, exp = f"{abs(x):.{digits-shift}e}".split("e")
+        exp = int(exp) + shift if x != 0 else 0
+        sign = "-" if x < 0 else ""
+        if form == "E":
+            v = f"{sign}{mantissa}e{exp:+03d}"
+        elif form == "D":
+            v = f"{sign}.{mantissa.replace('.', '')}D{exp:+03d}"
+        else:
+            v = f"{x:.{digits}f}"
+    return f"{v:>{length}}"
+
+
+def leapsec(utc: datetime) -> timedelta:
+    """
+    GPS-UTC offset at the given UTC time.
+
+    :param datetime utc: UTC time
+    :return: leapseconds offset
+    :rtype: timedelta
+    """
+
+    return timedelta(seconds=sum(utc >= d for d in LEAP_DATES))
+
+
+def get_epoch_rtcm(gnss: str, refdate: datetime, tow: int) -> datetime:
+    """
+    Get epoch for a given constellation time of week.
+
+    :param str gnss: constellation G,E,R,S,C,J,I
+    :param datetime refdate: reference date (naive, GPST) within 3.5 days of
+        the epoch, used to resolve the week number
+    :param int tow: raw 30-bit MSM epoch time field. Milliseconds of week in
+        the constellation's own time scale, except for R: DF416 (day of week,
+        upper 3 bits) followed by DF034 (ms of day, lower 27 bits)
+    :return: epoch as naive datetime in GPST
+    :rtype: datetime
+    """
+
+    if gnss not in (GPS, GAL, GLO, SBA, BDS, QZS, IRN):
+        raise ValueError(f"unknown constellation: {gnss!r}")
+
+    refdate = refdate.replace(tzinfo=None)
+    if gnss == GLO:
+        dow, ms = divmod(tow, 1 << 27)
+        if not (0 <= dow <= 7 and ms <= 86_400_999):
+            raise ValueError(f"invalid GLONASS tow field: {tow}")
+        period = WEEK
+        if dow == 7:  # day unknown: use the day nearest the reference date
+            period = timedelta(days=1)
+        else:
+            ms += dow * 86_400_000
+    else:
+        ms, period = tow, WEEK
+        if not 0 <= ms < 604_800_000:
+            raise ValueError(f"tow out of range: {tow}")
+
+    # express the reference date in the constellation's time scale
+    if gnss == GLO:
+        ref = refdate - leapsec(refdate) + GLO_UTC
+    elif gnss == BDS:
+        ref = refdate - BDT_LAG
+    else:
+        ref = refdate
+
+    # place the time in the reference week (or day), then move to the nearest
+    start = GPS_T0 + (ref - GPS_T0) // period * period
+    epoch = start + timedelta(milliseconds=ms)
+    if epoch - ref > period / 2:
+        epoch -= period
+    elif ref - epoch > period / 2:
+        epoch += period
+
+    # convert to GPST
+    if gnss == GLO:
+        utc = epoch - GLO_UTC
+        epoch = utc + leapsec(utc)
+    elif gnss == BDS:
+        epoch += BDT_LAG
+
+    return epoch
 
 
 def get_epoch(
@@ -192,6 +306,100 @@ def get_fithours(iodc: int, fit: int, gnss: str) -> int | str:
     return ""
 
 
+def get_lli_ubx(oldlock: tuple, newlock: tuple) -> int:
+    """
+    Derive Loss of Lock Indicator (LLI) in UBX RXM-RAW(X) message.
+
+    :param tuple oldlock: previous LLI value and epoch
+    :param tuple newlock: latest LLI value and epoch
+    :return: LLI
+    :rtype: int
+    """
+
+    # TODO check algorithm
+    return 0
+
+
+def get_lli_rtcm(
+    field: Literal["DF402", "DF407"], oldlock: tuple, newlock: tuple
+) -> int:
+    """
+    Derive Loss of Lock Indicator (LLI) from RTCM3 MSM message.
+
+    (RTCM specification c10403.4 section 3.5.12.3.2)
+
+    :param Literal["DF402", "DF407"] field: 'DF402' or 'DF407'
+    :param tuple oldlock: previous LLI value and epoch
+    :param tuple newlock: latest LLI value and epoch
+    :return: Loss of Continuity Indicator
+    :rtype: int
+    """
+
+    # pylint: disable=chained-comparison
+
+    if field not in ("DF402", "DF407"):
+        raise ValueError(f"Invalid field name {field}")
+    if newlock[0] is None or oldlock[0] is None:
+        return 0
+    deltat = newlock[0] - oldlock[0]
+    # convert epoch difference to milliseconds
+    dt = int(deltat.seconds * 1000 + deltat.microseconds / 1000)
+    n = newlock[1]
+    p = oldlock[1]
+    b = newlock[2]
+    a = oldlock[2]
+    loc = 0
+    if field == "DF402":
+        if (
+            p > n
+            or (p == n and dt >= p)
+            or (p < n and dt >= (2 * n - p))
+            or (p < n and n < dt < (2 * n - p))
+        ):
+            loc = 1
+    else:
+        if inf in (b, a):
+            loc = 1
+        elif (
+            p > n
+            or (p == n and dt >= a)
+            or (p < b and b > p and dt >= n + b - p)
+            or (p < n and b > p and n < dt < n + b - p)
+            or (p < n and b <= p and dt > n)
+        ):
+            loc = 1
+    return loc
+
+
+def get_locktime_rtcm(field: Literal["DF402", "DF407"], val: int) -> tuple:
+    """
+    Get lock time for MSM Loss of Lock Indicator (LLI).
+
+    (RTCM specification c10403.4 section 3.5.12.3.2)
+
+    :param Literal["DF402", "DF407"] field: 'DF402' or 'DF407'
+    :param int val: value of field
+    :return: tuple of min lock time m, \
+        supplementary coeffient k
+    :rtype: tuple
+    """
+
+    if field not in ("DF402", "DF407"):
+        raise ValueError(f"Invalid field name {field}")
+    m, kr = 0, 0
+    if field == "DF402":
+        m = 2 ** (val + 4) if val > 0 else 0
+    else:
+        if val < 64:
+            m, kr = val, 1
+        elif val < 704:
+            kr = floor(val / 32) - 1
+            m = ((2**kr) * val) - (kr * 2 ** (kr + 5))
+        elif val == 704:
+            m, kr = 67_108_864, inf
+    return m, 2**kr
+
+
 def adjust_time_units(value: float) -> tuple[int, str]:
     """
     Adjust time units to keep to 2 integers, as required
@@ -204,12 +412,12 @@ def adjust_time_units(value: float) -> tuple[int, str]:
 
     try:
         i = 0
-        val = value * TIMEUNITS[i][0]
-        unit = TIMEUNITS[i][1]
+        val = value * _TIMEUNITS[i][0]
+        unit = _TIMEUNITS[i][1]
         while val > 100:
             i += 1
-            val /= TIMEUNITS[i][0]
-            unit = TIMEUNITS[i][1]
+            val /= _TIMEUNITS[i][0]
+            unit = _TIMEUNITS[i][1]
         return int(round(val, 0)), unit
     except (ValueError, TypeError, IndexError):
         return 0, "U"  # undefined
@@ -1007,7 +1215,7 @@ def format_leapseconds(
         if gnssfilter in (BDS, [BDS])
         else (TIME_GPS, EPOCH0_GPS)
     )
-    wno = int((epoch - e0).total_seconds() / 604800)
+    wno = int((epoch - e0).total_seconds() / 604_800)
     ls = leapsecond(epoch, "C" if timesource == TIME_BEIDOU else "G")
     dno = epoch.weekday()  # GPS Monday = 1, BDS Monday = 0
     dno = (dno + 1) % 7 if timesource == TIME_GPS else dno
@@ -1043,6 +1251,7 @@ def format_iono_corr(
     svid: int,
     corrtype: str,
     timemark: str,
+    numformat: str = "e",
     **kwargs,
 ) -> str:
     """
@@ -1052,18 +1261,20 @@ def format_iono_corr(
     :param str corrtype: correction type
     :param str timemark: time mark
     :param dict kwargs: ionospheric correction parameters
+    :param str numformat: 'e' scientific, 'D' fortran
     :return: formatted string
     :rtype: str
     """
 
+    f = numformat
     parm1 = kwargs.get("parm1", 0)
     parm2 = kwargs.get("parm2", 0)
     parm3 = kwargs.get("parm3", 0)
     parm4 = kwargs.get("parm4", 0)
     # A4,1X 4D12.4 1X,A1 1X,I2
     out = (
-        f"{corrtype:<4} {DRNX(parm1,12,4)}{DRNX(parm2,12,4)}{DRNX(parm3,12,4)}"
-        f"{DRNX(parm4,12,4)} {timemark} {svid:02d}  IONOSPHERIC CORR\n"
+        f"{corrtype:<4} {DRNX(parm1,12,4,f)}{DRNX(parm2,12,4,f)}{DRNX(parm3,12,4,f)}"
+        f"{DRNX(parm4,12,4,f)} {timemark} {svid:02d}  IONOSPHERIC CORR\n"
     )
     return out
 
@@ -1073,20 +1284,23 @@ def format_ion(
     msgtype: str,
     msgsubtype: str,
     epoch: datetime,
+    numformat: str = "e",
     **kwargs,
 ) -> str:
     """
     Format Ionospheric Correction record (RINEX 4).
 
-    param str svcode: SV code
-    param str msgtype: message type
-    param str msgsubtype: sub message type
-    param datetime epoch: epoch
+    :param str svcode: SV code
+    :param str msgtype: message type
+    :param str msgsubtype: sub message type
+    :param datetime epoch: epoch
     :param dict kwargs: ionospheric correction parameters
+    :param str numformat: 'e' scientific, 'D' fortran
     :return: formatted string
     :rtype: str
     """
 
+    f = numformat
     out = ""
     if kwargs.get("model", KLOB) == NEQUICK:
         a0 = kwargs.get("a0", 0)
@@ -1100,9 +1314,9 @@ def format_ion(
         out = (
             f"> ION {svcode:<3} {msgtype:<4} {msgsubtype:<4}\n"
             f"    {epoch.year:04d} {epoch.month:02d} {epoch.day:02d} {epoch.hour:02d} "
-            f"{epoch.minute:02d} {epoch.second:02d}{DRNX(a0, 19,12)}{DRNX(a1, 19,12)}"
-            f"{DRNX(a2, 19,12)}\n"
-            f"    {DRNX(region,19,12)}\n"
+            f"{epoch.minute:02d} {epoch.second:02d}{DRNX(a0, 19,12,f)}{DRNX(a1, 19,12,f)}"
+            f"{DRNX(a2, 19,12,f)}\n"
+            f"    {DRNX(region,19,12,f)}\n"
         )
     else:  # Klobuchar KLOB
         a0 = kwargs.get("a0", 0)
@@ -1121,10 +1335,10 @@ def format_ion(
         out = (
             f"> ION {svcode:<3} {msgtype:<4} {msgsubtype:<4}\n"
             f"    {epoch.year:04d} {epoch.month:02d} {epoch.day:02d} {epoch.hour:02d} "
-            f"{epoch.minute:02d} {epoch.second:02d}{DRNX(a0, 19,12)}{DRNX(a1, 19,12)}"
-            f"{DRNX(a2, 19,12)}\n"
-            f"    {DRNX(a3, 19,12)}{DRNX(b0, 19,12)}{DRNX(b1, 19,12)}{DRNX(b2, 19,12)}\n"
-            f"    {DRNX(b3, 19,12)}\n"
+            f"{epoch.minute:02d} {epoch.second:02d}{DRNX(a0, 19,12,f)}{DRNX(a1, 19,12,f)}"
+            f"{DRNX(a2, 19,12,f)}\n"
+            f"    {DRNX(a3, 19,12,f)}{DRNX(b0, 19,12,f)}{DRNX(b1, 19,12,f)}{DRNX(b2, 19,12,f)}\n"
+            f"    {DRNX(b3, 19,12,f)}\n"
         )
     return out
 
@@ -1144,14 +1358,16 @@ def format_eop(
     deltaut1: float,
     ddeltaut1dt: float,
     d2deltaut1dt2: float,
+    numformat: str = "e",
 ) -> str:
     """
     Format Earth Orientation record (RINEX 4).
 
-    param str svcode: SV code
-    param str msgtype: message type
-    param str msgsubtype: sub message type
-    param datetime epoch: epoch
+    :param str svcode: SV code
+    :param str msgtype: message type
+    :param str msgsubtype: sub message type
+    :param datetime epoch: epoch
+    :param str numformat: 'e' scientific, 'D' fortran
 
     """
 
@@ -1159,14 +1375,15 @@ def format_eop(
     # 4X,I4, 5(1X,I2.2), 3E19.12
     # 4X,A19, 3E19.12
     # 4X,4E19.12
+    f = numformat
     out = (
         f"> EOP {svcode:<3} {msgtype:<4} {msgsubtype:<4}\n"
         f"    {epoch.year:04d} {epoch.month:02d} {epoch.day:02d} {epoch.hour:02d} "
-        f"{epoch.minute:02d} {epoch.second:02d}{DRNX(xp, 19,12)}{DRNX(dxpdt, 19,12)}"
-        f"{DRNX(dxpdt2, 19,12)}\n"
-        f"    {'':<19}{DRNX(yp, 19,12)}{DRNX(dypdt, 19,12)}{DRNX(dypdt2, 19,12)}\n"
-        f"    {DRNX(tom,19,12)}{DRNX(deltaut1, 19,12)}"
-        f"{DRNX(ddeltaut1dt, 19,12)}{DRNX(d2deltaut1dt2, 19,12)}\n"
+        f"{epoch.minute:02d} {epoch.second:02d}{DRNX(xp, 19,12,f)}{DRNX(dxpdt, 19,12,f)}"
+        f"{DRNX(dxpdt2, 19,12,f)}\n"
+        f"    {'':<19}{DRNX(yp, 19,12,f)}{DRNX(dypdt, 19,12,f)}{DRNX(dypdt2, 19,12,f)}\n"
+        f"    {DRNX(tom,19,12,f)}{DRNX(deltaut1, 19,12,f)}"
+        f"{DRNX(ddeltaut1dt, 19,12,f)}{DRNX(d2deltaut1dt2, 19,12,f)}\n"
     )
     return out
 
@@ -1179,6 +1396,7 @@ def format_time_corr(
     source: int,
     a0: float,
     a1: float,
+    numformat: str = "e",
 ) -> str:
     """
     Format Time System Offset (RINEX 3).
@@ -1190,13 +1408,15 @@ def format_time_corr(
     :param int source: time source
     :param float a0: a0 clock offset
     :param float a1: a1 clock offset
+    :param str numformat: 'e' scientific, 'D' fortran
     :return: formatted string
     :rtype: str
     """
 
     # A4,1X D17.10 D16.9 1XI6 1XI4 1X,A5,1X I2,1X
+    f = numformat
     out = (
-        f"{corrtype:<4} {DRNX(a0,17, 10)}{DRNX(a1,16, 9)} "
+        f"{corrtype:<4} {DRNX(a0,17, 10,f)}{DRNX(a1,16, 9,f)} "
         f"{timeref:>6} {weekno:>4} {svcode:>5} {source:>2} TIME SYSTEM CORR\n"
     )
     return out
@@ -1214,6 +1434,7 @@ def format_sto(
     a0: float,
     a1: float,
     a2: float,
+    numformat: str = "e",
 ) -> str:
     """
     Format System Time Offset (RINEX 4).
@@ -1229,16 +1450,18 @@ def format_sto(
     param float a0: clock offset coefficient a0
     param float a1: clock offset coefficient a1
     param float a2: clock offset coefficient a2
+    :param str numformat: 'e' scientific, 'D' fortran
     """
 
     # A1 1X,A3 1X,A1 A2 1X,A4 1X,A4
     # 4X,I4, 5(1X,I2.2), 1X,A18 (left justified) 1X,A18 (left justified) 1X,A18 (left justified)
     # 4X,4E19.12
+    f = numformat
     out = (
         f"> STO {svcode:<3} {msgtype:<4} {msgsubtype:<4}\n"
         f"    {epoch.year:04d} {epoch.month:02d} {epoch.day:02d} {epoch.hour:02d} "
         f"{epoch.minute:02d} {epoch.second:02d} {timecode:<18} {sbasid:<18} {utcid:<18}\n"
-        f"    {DRNX(tot, 19,12)}{DRNX(a0, 19,12)}{DRNX(a1, 19,12)}{DRNX(a2, 19,12)}\n"
+        f"    {DRNX(tot, 19,12,f)}{DRNX(a0, 19,12,f)}{DRNX(a1, 19,12,f)}{DRNX(a2, 19,12,f)}\n"
     )
     return out
 
@@ -1390,25 +1613,6 @@ def format_nav_typesvmssg(
     return f"> {rectyp:<3} {sv:<3} {msgtyp:<4} {msgsubtyp:<4}\n"
 
 
-def gpsura2m(ura) -> float:
-    """
-    Derive user-range accuracy in meters from URA index.
-    (GPS ICD section 20.3.3.3.1.3)
-
-    :param int ura: ura index
-    :return: ura as meters
-    :rtype: float
-    """
-
-    if ura == -16:
-        return 0
-    if ura < 6:
-        return round(2 ** (1 + ura / 2), 1)
-    if ura < 15:
-        return round(2 ** (ura - 2), 1)
-    return 0
-
-
 def format_headerend() -> str:
     """
     Format header end.
@@ -1426,6 +1630,48 @@ def format_fileend():
     """
 
     return format_comments("END OF FILE")
+
+
+def gal_sisa2m(sisa: int) -> float:
+    """
+    Convert Galileo integer SISA (signal in
+    space accuracy) value to meters.
+
+    :param int sisa: sisa index value
+    :return: sisa in meters
+    :rtype: float
+    """
+
+    if sisa <= 49:
+        return sisa * 0.01
+    if sisa <= 74:
+        return 0.50 + (sisa - 50) * 0.02
+    if sisa <= 99:
+        return 1.00 + (sisa - 75) * 0.04
+    if sisa <= 125:
+        return 2.00 + (sisa - 100) * 0.16
+    if sisa == 255:
+        return -1
+    return 0  # 126..254 are spare
+
+
+def gps_ura2m(ura) -> float:
+    """
+    Derive user-range accuracy in meters from URA index.
+    (GPS ICD section 20.3.3.3.1.3)
+
+    :param int ura: ura index
+    :return: ura as meters
+    :rtype: float
+    """
+
+    if ura == -16:
+        return 0
+    if ura < 6:
+        return round(2 ** (1 + ura / 2), 1)
+    if ura < 15:
+        return round(2 ** (ura - 2), 1)
+    return 0
 
 
 def set_filters(
@@ -1448,37 +1694,36 @@ def set_filters(
     protfilter = 0
     msgfilter = ()
     if OBS in rinex_types:
-        if obssource == UBLOX:
+        if obssource.lower() == UBLOX:
             protfilter |= UBX_PROTOCOL
-            msgfilter += (533, 263)  # RXM-RAWX, NAV-PVT
+            msgfilter += _UBX_OBS
+        elif obssource.lower() == RTCM3:
+            protfilter |= RTCM3_PROTOCOL
+            # pyrtcm identity property returns a string,
+            # but GNSSReader msgfilter requires integer values
+            obs = tuple(int(o) for o in _RTCM_OBS)
+            nav = tuple(int(n) for n in _RTCM_NAV)
+            msgfilter += obs + nav
     if NAV in rinex_types:
         if navsource.lower() == UBLOX:
             protfilter |= UBX_PROTOCOL
-            msgfilter += (531,)  # RXM-SFRBX
+            msgfilter += _UBX_NAV
         elif navsource.lower() == RTCM3:
             protfilter |= RTCM3_PROTOCOL
-            msgfilter += (
-                1005,
-                1006,
-                1019,
-                1020,
-                1041,
-                1042,
-                1044,
-                1045,
-                1046,
-            )  # ephemerides
+            arp = tuple(int(a) for a in _RTCM_ARP)
+            nav = tuple(int(n) for n in _RTCM_NAV)
+            msgfilter += nav + arp
     if MET in rinex_types:
-        if metsource == NMEA:
+        if metsource.lower() == NMEA:
             protfilter |= NMEA_PROTOCOL
     return protfilter, msgfilter
 
 
-def tuplefy(arg: list[str] | str | NoneType) -> tuple[str]:
+def tuplefy(arg: tuple | str | NoneType) -> tuple:
     """
     Convert comma-separated CLI argument str to tuple type.
 
-    :parm list[str] | str | NoneType arg: argument
+    :parm tuple | str | NoneType arg: argument
     :return: argument as list
     :rtype: tuple[str]
     """
@@ -1487,4 +1732,4 @@ def tuplefy(arg: list[str] | str | NoneType) -> tuple[str]:
         return ("",)
     if isinstance(arg, tuple):
         return arg
-    return tuple([i.strip() for i in arg.split(",")])
+    return tuple(i.strip() for i in arg.split(","))

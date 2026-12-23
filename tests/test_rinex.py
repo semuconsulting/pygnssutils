@@ -16,15 +16,15 @@ from pathlib import Path
 from time import sleep
 
 from pygnssutils.rawnav import RawNav
-from pygnssutils.rawnav_subframes_glo import (
-    GLO_L1OF_SUBFRAME_1,
-    GLO_L1OF_SUBFRAME_2,
-    GLO_L1OF_SUBFRAME_3,
-)
 from pygnssutils.rawnav_subframes_bds import (
     BDS_D1_SUBFRAME_1,
     BDS_D1_SUBFRAME_2,
     BDS_D1_SUBFRAME_3,
+)
+from pygnssutils.rawnav_subframes_glo import (
+    GLO_L1OF_SUBFRAME_1,
+    GLO_L1OF_SUBFRAME_2,
+    GLO_L1OF_SUBFRAME_3,
 )
 from pygnssutils.rinex_conv import RinexConverter
 from pygnssutils.rinex_globals import (
@@ -34,12 +34,12 @@ from pygnssutils.rinex_globals import (
     GAL,
     GPS,
     IRN,
-    OBS,
-    NAV,
     MET,
+    NAV,
     NMEA,
-    UBLOX,
+    OBS,
     RTCM3,
+    UBLOX,
 )
 from pygnssutils.rinex_helpers import (
     DRNX,
@@ -85,13 +85,17 @@ from pygnssutils.rinex_helpers import (
     format_time_corr,
     format_timefirstlast,
     format_version,
+    gal_sisa2m,
     get_epoch,
     get_epoch_glo,
+    get_fithours,
+    get_lli_rtcm,
+    get_locktime_rtcm,
     get_svcode,
-    gpsura2m,
     glotk2sec,
-    tuplefy,
+    gps_ura2m,
     set_filters,
+    tuplefy,
 )
 
 SENSORTYPES = {
@@ -184,11 +188,20 @@ class StaticTest(unittest.TestCase):
         self.assertEqual(DRNX(0.0000001331791282, 17, 9), "  1.331791282e-07")
         self.assertEqual(DRNX(0.000000000000107469589, 16, 8), "  1.07469589e-13")
         self.assertEqual(DRNX(0.000000000000107469589, 19, 12), " 1.074695890000e-13")
-        self.assertEqual(DRNX(-0.000000000000107469589, 19, 12), "-1.074695890000e-13")
+        self.assertEqual(
+            DRNX(-0.000000000000107469589, 19, 12, "e"), "-1.074695890000e-13"
+        )
+        self.assertEqual(
+            DRNX(-0.000000000000107469589, 19, 12, "D"), " -.107469589000D-12"
+        )
         self.assertEqual(DRNX(107469589012345466, 19, 12), " 1.074695890123e+17")
         self.assertEqual(DRNX(0, 19, 12), " 0.000000000000e+00")
         self.assertEqual(DRNX("", 14, 7), "              ")
         self.assertEqual(DRNX(" ", 14, 8), "              ")
+        with self.assertRaisesRegex(ValueError, "Form must be 'E', 'D' or 'F'; got X"):
+            self.assertEqual(
+                DRNX(-0.000000000000107469589, 19, 12, "x"), " -.107469589000D-12"
+            )
 
     def testgetsvcode(self):
         self.assertEqual(get_svcode("G", 3), "G03")
@@ -250,7 +263,7 @@ class StaticTest(unittest.TestCase):
 
     def test_getepoch(self):
         res = get_epoch(366, 411634, "G")
-        # print(res)
+        print(res)
         self.assertEqual(
             res, (datetime(2026, 4, 16, 18, 20, 34, tzinfo=timezone.utc), 2414)
         )
@@ -561,16 +574,21 @@ class StaticTest(unittest.TestCase):
         self.assertEqual(tuplefy(""), ("",))
         self.assertEqual(tuplefy(None), ("",))
 
-    def testgpsura2m(self):
-        self.assertEqual(gpsura2m(1), 2.8)
-        self.assertEqual(gpsura2m(2), 4.0)
-        self.assertEqual(gpsura2m(3), 5.7)
-        self.assertEqual(gpsura2m(5), 11.3)
-        self.assertEqual(gpsura2m(8), 64)
-        self.assertEqual(gpsura2m(14), 4096)
-        self.assertEqual(gpsura2m(15), 0)
-        self.assertEqual(gpsura2m(-16), 0)
-        self.assertEqual(gpsura2m(-8), 0.1)
+    def testgps_ura2m(self):
+        self.assertEqual(gps_ura2m(1), 2.8)
+        self.assertEqual(gps_ura2m(2), 4.0)
+        self.assertEqual(gps_ura2m(3), 5.7)
+        self.assertEqual(gps_ura2m(5), 11.3)
+        self.assertEqual(gps_ura2m(8), 64)
+        self.assertEqual(gps_ura2m(14), 4096)
+        self.assertEqual(gps_ura2m(15), 0)
+        self.assertEqual(gps_ura2m(-16), 0)
+        self.assertEqual(gps_ura2m(-8), 0.1)
+
+    def testgal_sisa2m(self):
+        self.assertEqual(gal_sisa2m(45), 0.45)
+        self.assertEqual(gal_sisa2m(107), 3.12)
+        self.assertEqual(gal_sisa2m(170), 0)
 
     def testsetfilters(self):
         self.assertEqual(
@@ -578,7 +596,7 @@ class StaticTest(unittest.TestCase):
         )
         self.assertEqual(
             set_filters((OBS, NAV, MET), UBLOX, RTCM3, NMEA),
-            (7, (533, 263, 1005, 1006, 1019, 1020, 1041, 1042, 1044, 1045, 1046)),
+            (7, (533, 263, 1019, 1020, 1041, 1042, 1044, 1045, 1046, 1005, 1006)),
         )
         self.assertEqual(
             set_filters((OBS, NAV), UBLOX, UBLOX, NMEA), (2, (533, 263, 531))
@@ -586,3 +604,61 @@ class StaticTest(unittest.TestCase):
         self.assertEqual(set_filters((OBS), UBLOX, UBLOX, NMEA), (2, (533, 263)))
         self.assertEqual(set_filters((NAV), UBLOX, UBLOX, NMEA), (2, (531,)))
         self.assertEqual(set_filters((MET), UBLOX, UBLOX, NMEA), (1, ()))
+
+    def testget_fithours(self):
+        self.assertEqual(get_fithours(243, 1, "G"), 8)
+        self.assertEqual(get_fithours(1022, 1, "G"), 26)
+        self.assertEqual(get_fithours(434, 0, "G"), 4)
+        self.assertEqual(get_fithours(234, 0, "E"), "")
+
+    def testget_lli_rtcm(self):
+        self.assertEqual(
+            get_lli_rtcm(
+                "DF402",
+                (datetime(2026, 6, 21, 10, 13, 30, tzinfo=timezone.utc), 524288, 1),
+                (datetime(2026, 6, 21, 10, 14, 0, tzinfo=timezone.utc), 262144, 1),
+            ),
+            1,
+        )
+        self.assertEqual(
+            get_lli_rtcm(
+                "DF402",
+                (datetime(2026, 6, 21, 10, 13, 30, tzinfo=timezone.utc), 524288, 1),
+                (datetime(2026, 6, 21, 10, 14, 0, tzinfo=timezone.utc), 524288, 1),
+            ),
+            0,
+        )
+        self.assertEqual(
+            get_lli_rtcm(
+                "DF407",
+                (
+                    datetime(2026, 6, 21, 10, 13, 30, tzinfo=timezone.utc),
+                    524288,
+                    524288,
+                ),
+                (datetime(2026, 6, 21, 10, 14, 0, tzinfo=timezone.utc), 262144, 524288),
+            ),
+            1,
+        )
+        self.assertEqual(
+            get_lli_rtcm(
+                "DF407",
+                (
+                    datetime(2026, 6, 21, 10, 13, 30, tzinfo=timezone.utc),
+                    524288,
+                    524288,
+                ),
+                (datetime(2026, 6, 21, 10, 14, 0, tzinfo=timezone.utc), 524288, 524288),
+            ),
+            0,
+        )
+
+    def testget_locktime_rtcm(self):
+        self.assertEqual(get_locktime_rtcm("DF402", 4), (256, 1))
+        self.assertEqual(get_locktime_rtcm("DF402", 12), (65536, 1))
+        self.assertEqual(get_locktime_rtcm("DF402", 14), (262144, 1))
+        self.assertEqual(get_locktime_rtcm("DF407", 150), (432, 8))
+        self.assertEqual(get_locktime_rtcm("DF407", 450), (278528, 8192))
+        self.assertEqual(get_locktime_rtcm("DF407", 650), (22020096, 524288))
+        with self.assertRaisesRegex(ValueError, "Invalid field name xxxxx"):
+            get_locktime_rtcm("xxxxxx", 650)

@@ -84,6 +84,7 @@ def main():
     # pylint: disable=raise-missing-from, too-many-statements
 
     ap = ArgumentParser(
+        description="A free open source Python NTRIP client.",
         epilog=EPILOG,
         formatter_class=ArgumentDefaultsHelpFormatter,
     )

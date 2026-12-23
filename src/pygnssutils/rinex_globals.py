@@ -7,6 +7,9 @@ https://files.igs.org/pub/data/format/rinex305.pdf
 
 Created on 6 Oct 2025
 
+Let the record state that this was coded from scratch by semuadmin
+without using LLMs to port an existing library (e.g. RTKLIB).
+
 :author: semuadmin (Steve Smith)
 :copyright: semuadmin © 2025
 :license: BSD 3-Clause
@@ -14,10 +17,11 @@ Created on 6 Oct 2025
 
 # pylint: disable=line-too-long
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 AREF = 26559710
 BDS = "C"
+BDT_LAG = timedelta(seconds=14)  # GPST = BDT + 14 s
 BOD = "BOD"
 CNAV = "CNAV"
 CNV1 = "CNV1"
@@ -34,7 +38,9 @@ FDMA = "FDMA"
 FNAV = "FNAV"
 GAL = "E"
 GLO = "R"
+GLO_UTC = timedelta(hours=3)  # GLONASS time = UTC + 3 h
 GPS = "G"
+GPS_T0 = datetime(1980, 1, 6)  # a Sunday, start of GPS week 0
 INAV = "INAV"
 ION = "ION"
 IRN = "I"
@@ -52,7 +58,7 @@ NEQUICK = "NEQUICK"
 NMEA = "nmea"
 OBS = "O"
 OMEGADOTREF = -2.6e-9
-PYRINEXCONV_VERSION = "0.2.0 Beta"
+PYRINEXCONV_VERSION = "0.3.0 Beta"
 QZS = "J"
 RINEX_CANCELLED = 2
 RINEX_ERROR = 99
@@ -69,6 +75,33 @@ TIME_BEIDOU = "BDT"
 TIME_GPS = "GPS"
 TIME_UNDEFINED = "00U"
 UBLOX = "u-blox"
+UNKNOWN = 0.999999999999e09
+WEEK = timedelta(weeks=1)
+
+LEAP_DATES = [
+    datetime(y, m, 1)
+    for y, m in (
+        (1981, 7),
+        (1982, 7),
+        (1983, 7),
+        (1985, 7),
+        (1988, 1),
+        (1990, 1),
+        (1991, 1),
+        (1992, 7),
+        (1993, 7),
+        (1994, 7),
+        (1996, 1),
+        (1997, 7),
+        (1999, 1),
+        (2006, 1),
+        (2009, 1),
+        (2012, 7),
+        (2015, 7),
+        (2017, 1),
+    )
+]
+"""UTC dates on which GPS-UTC increased by 1 s (update if a new one is announced)."""
 
 RINEXTYPE = {OBS: "observation", NAV: "navigation", MET: "meteorology"}
 """RINEX File Types."""
@@ -204,14 +237,30 @@ EVENT_TYPE = {
 }
 """RINEX Epoch Flag Description Lookup"""
 
+RTCMRINEXGNSS = {
+    "107": GPS,
+    "108": GLO,
+    "109": GAL,
+    "110": SBA,
+    "111": QZS,
+    "112": BDS,
+    "113": IRN,
+}
+"""
+RTCM MSM code -> RINEX GNSS Code Lookup.
+
+- key is msg.identity[0:3] where msg = RTCM MSM
+- value is RINEX GNSS code ('GNSSR')
+"""
+
 UBXRINEXGNSS = {
-    0: GPS,  # GPS
-    1: SBA,  # SBAS
-    2: GAL,  # GAL
-    3: BDS,  # BDS
-    5: QZS,  # QZSS
-    6: GLO,  # GLO
-    7: IRN,  # NavIC
+    0: GPS,
+    1: SBA,
+    2: GAL,
+    3: BDS,
+    5: QZS,
+    6: GLO,
+    7: IRN,
 }
 """
 UBX GNSS code -> RINEX GNSS Code Lookup.
@@ -484,3 +533,70 @@ RINEX_METOBS = {
     "HI": "Hail indicator non-zero: Hail detected since last measurement",
 }
 """RINEX Meteorology Observation Codes."""
+
+_RTCM_ARP = (
+    "1005",
+    "1006",
+)
+"""List of RTCM ARP (antenna reference point) messages"""
+
+_RTCM_NAV = (
+    "1019",
+    "1020",
+    "1041",
+    "1042",
+    "1044",
+    "1045",
+    "1046",
+)
+"""List of RTCM NAV (ephemerides) messages"""
+
+_RTCM_OBS = (
+    "1074",
+    "1075",
+    "1076",
+    "1077",
+    "1074",
+    "1075",
+    "1076",
+    "1077",
+    "1084",
+    "1085",
+    "1086",
+    "1087",
+    "1094",
+    "1095",
+    "1096",
+    "1097",
+    "1104",
+    "1105",
+    "1106",
+    "1107",
+    "1114",
+    "1115",
+    "1116",
+    "1117",
+    "1124",
+    "1125",
+    "1126",
+    "1127",
+    "1134",
+    "1135",
+    "1136",
+    "1137",
+)
+"""List of RTCM OBS (MSM) messages"""
+
+_UBX_OBS = (533, 263)
+_UBX_NAV = (531,)
+
+_RTCM_NAV_WN = {
+    "1019": (GPS, "DF009", "DF076"),
+    "1020": (GLO, "DF038", None),  # Tk rather than WN
+    "1041": (IRN, "DF516", "DF517"),
+    "1042": (BDS, "DF488", "DF489"),
+    "1044": (SBA, "DF429", None),
+    "1045": (GAL, "DF252", "DF289"),
+    "1046": (GAL, "DF252", "DF289"),
+}
+""" map of RTCM ephemerides message to PRN and WN (Week Number) """

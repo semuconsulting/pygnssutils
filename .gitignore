@@ -27,3 +27,4 @@ Pipfile*.*
 pylint_report.txt
 src/pygnssutils.egg-*
 venv
+/.VSCodeCounter

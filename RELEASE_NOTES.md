@@ -1,6 +1,14 @@
 # pygnssutils
 
-### RELEASE 1.3.2
+### RELEASE 1.3.4
+
+1. Fix various bugs in pyrinex conversion routines.
+1. Add additional format options to pyrinexconv; 
+   - exponent format: 'e' = scientific (3.25084969665e-09), 'D' = Fortran (.325084969665D-08)
+   - linewrap: 0 = don't wrap, 1 = wrap at column 80
+1. Performance enhancements in GNSSReader.
+
+### RELEASE 1.3.3
 
 1. Fix gnssntripclient invalid server keyword issue #152.
 1. Add additional `clioutput` option to gnssntripclient output (`--clioutput 7`) to print full parsed message to stdout (terminal) **NB: this will be extremely verbose** - (`--clioutput 0` prints message identity only to stdout).

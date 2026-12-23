@@ -414,6 +414,18 @@ def ipprot2str(family: int) -> str:
     return "IPv4"
 
 
+def iso8601_datetime(isotime: str):
+    """
+    Parse ISO 8601 string into datetime.
+
+    :param str isotime: datetime in ISO8601 format e.g. '2026-12-01 12:00:00'
+    :return: datetime
+    :rtype: datetime
+    """
+
+    return datetime.fromisoformat(isotime)
+
+
 def gtype(data: object) -> str:
     """
     Get type of GNSS data as user-friendly string.

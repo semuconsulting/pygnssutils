@@ -5,6 +5,9 @@ CLI wrapper for RinexConvertor class.
 
 Created on 6 Oct 2025
 
+Let the record state that this was coded from scratch by semuadmin
+without using LLMs to port an existing library (e.g. RTKLIB).
+
 :author: semuadmin (Steve Smith)
 :copyright: semuadmin © 2025
 :license: BSD 3-Clause
@@ -42,7 +45,7 @@ def main():
 
     ap = ArgumentParser(
         epilog=EPILOG,
-        description=("NB: %(prog)s is currently an experimental facility."),
+        description="A free open source Python RINEX conversion utility.",
         formatter_class=ArgumentDefaultsHelpFormatter,
     )
     ap.add_argument(
@@ -104,16 +107,14 @@ def main():
         default="",
     )
     ap.add_argument(
-        "-os",
         "--obssource",
         required=False,
         help=("Source of observation data"),
         type=str,
-        choices=(UBLOX,),
+        choices=(UBLOX, RTCM3),
         default=UBLOX,
     )
     ap.add_argument(
-        "-ns",
         "--navsource",
         required=False,
         help=("Source of navigation data"),
@@ -122,7 +123,6 @@ def main():
         default=UBLOX,
     )
     ap.add_argument(
-        "-ms",
         "--metsource",
         required=False,
         help=("Source of meteorology data"),
@@ -134,9 +134,9 @@ def main():
         "--starttime",
         required=False,
         help=(
-            "Approximate start time of RTCM3 data in format "
-            "'YYYYMMDDHHMMSS±ZZZZ' e.g. '20260508090123+0100' (defaults "
-            "to current UTC datetime)"
+            "Approximate start time of RTCM3 observation data (± 3.5 days) "
+            "in ISO 8601 format e.g. '2026-05-08T09:01:23+0100'. "
+            "If blank, will default to current UTC datetime"
         ),
         type=str,
         default="",
@@ -234,6 +234,22 @@ def main():
         help="Comma-separated list of header user comment(s)",
         type=str,
     )
+    ap.add_argument(
+        "--numformat",
+        required=False,
+        help="Number exponent format; e = scientific, D = fortran",
+        choices=["e", "D"],
+        default="e",
+        type=str,
+    )
+    ap.add_argument(
+        "--linewrap",
+        required=False,
+        help="Wrap observation data lines to 80 characters",
+        choices=[0, 1],
+        default=1,
+        type=int,
+    )
 
     kwargs = set_common_args("rinexconvertor", ap)
     infile = kwargs.pop("infile")
@@ -263,6 +279,8 @@ def main():
         timecorr=bool(kwargs.pop("timecorr", 1)),
         ionocorr=bool(kwargs.pop("ionocorr", 1)),
         eopcorr=bool(kwargs.pop("eopcorr", 1)),
+        numformat=kwargs.pop("numformat", "e"),
+        linewrap=bool(kwargs.pop("linewrap", 1)),
         **kwargs,
     )
     res = rc.process_input(
